@@ -858,7 +858,7 @@ function loadUserStats(){
     const raw = localStorage.getItem(getUserStorageKey());
     if(raw) return JSON.parse(raw);
   }catch(e){}
-  return { attempts: [], bestStars: {}, bestScores: {}, attemptCounts: {} };
+  return { attempts: [], bestStars: {}, bestScores: {} };
 }
 
 function saveUserStats(stats){
@@ -937,7 +937,6 @@ async function showApp(){
     allTests = await apiGet("/quiz/api/tests");
     if(!Array.isArray(allTests)) throw new Error("Invalid test data.");
     
-    // Check if the URL path contains a specific test ID (e.g. /quiz/test/some_id)
     const pathSegments = window.location.pathname.split('/');
     const directTestId = pathSegments[pathSegments.length - 2] === 'test' ? decodeURIComponent(pathSegments[pathSegments.length - 1]) : null;
     
@@ -985,7 +984,7 @@ function renderTests(tests){
   }
 
   const userStats = loadUserStats();
-  const attemptsMap = userStats.attemptCounts || {};
+  const attemptedTestIds = new Set(Object.keys(userStats.bestScores || {}));
 
   $("quizList").innerHTML="";
   tests.forEach((test,index)=>{
@@ -1010,14 +1009,14 @@ function renderTests(tests){
     const requiredThreshold = isMonthly ? 20 : 10;
     
     const isPreparing = !isPyqOrMock && (questions < requiredThreshold);
-    const attemptCount = attemptsMap[test.id] || (userStats.bestScores && userStats.bestScores[test.id] ? 1 : 0);
-    const isCompleted = attemptCount > 0;
+    const isCompleted = attemptedTestIds.has(test.id);
+    const globalAttempts = Number(test.globalAttempts || 0);
     
     let statusBadgeHtml = '<span class="statusPill">Not started</span>';
     if(isPreparing){
       statusBadgeHtml = `<span class="statusPill comingsoon">Preparing (${questions}/${requiredThreshold} qns)</span>`;
     }else if(isCompleted){
-      statusBadgeHtml = `<span class="statusPill completed">Completed (${attemptCount} ${attemptCount === 1 ? 'attempt' : 'attempts'}) ✓</span>`;
+      statusBadgeHtml = '<span class="statusPill completed">Completed ✓</span>';
     }
 
     card.innerHTML=
@@ -1033,6 +1032,7 @@ function renderTests(tests){
           '<span>👥 '+esc(difficulty)+'</span>'+
           '<span>⏱ '+duration+' min</span>'+
         '</div>'+
+        '<div style="margin-top:8px;font-size:11px;font-weight:700;color:var(--purple);">🔥 '+globalAttempts+' '+(globalAttempts === 1 ? 'attempt' : 'attempts')+'</div>'+
       '</div>'+
       '<div class="quizActions">'+
         '<button class="shareBtn" title="Share Quiz">🔗</button>'+
@@ -1327,15 +1327,12 @@ function finishQuiz(timeExpired=false){
   const userStats = loadUserStats();
   const testId = selectedTest ? (selectedTest.id || "default") : "default";
 
-  if(!userStats.bestScores) userStats.bestScores = {};
-  if(!userStats.bestStars) userStats.bestStars = {};
-  if(!userStats.attemptCounts) userStats.attemptCounts = {};
-
-  userStats.attemptCounts[testId] = (userStats.attemptCounts[testId] || 0) + 1;
-
   const alreadyCompleted = userStats.bestScores && userStats.bestScores[testId];
 
   if(!alreadyCompleted){
+    if(!userStats.bestScores) userStats.bestScores = {};
+    if(!userStats.bestStars) userStats.bestStars = {};
+
     userStats.bestScores[testId] = {
       correctCount,
       totalQuestions: total,
@@ -1344,9 +1341,15 @@ function finishQuiz(timeExpired=false){
       timestamp: Date.now()
     };
     userStats.bestStars[testId] = starsEarned;
+    saveUserStats(userStats);
   }
-  
-  saveUserStats(userStats);
+
+  // Increment global attempt count via backend API
+  fetch("/quiz/api/attempt", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ testId: testId })
+  }).catch(() => {});
 
   $("scoreText").textContent = correctCount + " / " + total;
   $("gradeText").textContent = starsEarned === 3 ? "⭐⭐⭐" : starsEarned === 2 ? "⭐⭐" : starsEarned === 1 ? "⭐" : "❌";
@@ -1515,6 +1518,28 @@ def quiz_visitors():
 # QUIZ FIRESTORE API
 # ============================================================
 
+@app.route("/quiz/api/attempt", methods=["POST"])
+def record_attempt():
+    try:
+        db = get_firestore()
+        body = request.get_json() or {}
+        test_id = body.get("testId")
+        if not test_id:
+            return jsonify({"error": "Missing testId"}), 400
+
+        doc_ref = db.collection("test_attempts").document(test_id)
+        doc = doc_ref.get()
+        if doc.exists:
+            current_count = int(doc.to_dict().get("count", 0))
+            doc_ref.update({"count": current_count + 1})
+        else:
+            doc_ref.set({"testId": test_id, "count": 1})
+
+        return jsonify({"success": True})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 @app.route("/quiz/api/tests")
 def quiz_tests():
     try:
@@ -1525,7 +1550,6 @@ def quiz_tests():
             doc_id = doc.id
             title = data.get("title") or ""
             
-            # AUTOMATICALLY EXTRACT DATE FROM TITLE OR ID (No dateMillis needed in Firestore)
             parsed_millis = 0
             combined_str = f"{doc_id} {title}"
             match = re.search(r'(?:20\d{2})?[^\w]?([a-zA-Z]{3,9})\s+(\d{1,2})', combined_str)
@@ -1546,6 +1570,7 @@ def quiz_tests():
                 "difficulty": data.get("difficulty") or "",
                 "dateMillis": parsed_millis,
                 "questionCount": 0,
+                "globalAttempts": 0,
             })
             
         question_counts = {}
@@ -1554,10 +1579,21 @@ def quiz_tests():
             test_id = data.get("testId")
             if test_id:
                 question_counts[test_id] = question_counts.get(test_id, 0) + 1
+
+        attempt_counts = {}
+        try:
+            for doc in db.collection("test_attempts").stream():
+                data = doc.to_dict()
+                t_id = data.get("testId")
+                if t_id:
+                    attempt_counts[t_id] = attempt_counts.get(t_id, 0) + int(data.get("count", 1))
+        except Exception:
+            pass
+
         for test in tests:
             test["questionCount"] = question_counts.get(test["id"], 0)
+            test["globalAttempts"] = attempt_counts.get(test["id"], 0)
 
-        # STRICT LOGICAL SORTING: Automatically sort latest dates on top
         tests.sort(key=lambda t: t.get("dateMillis", 0), reverse=True)
 
         return jsonify(tests)
