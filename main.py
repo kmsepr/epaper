@@ -858,7 +858,7 @@ function loadUserStats(){
     const raw = localStorage.getItem(getUserStorageKey());
     if(raw) return JSON.parse(raw);
   }catch(e){}
-  return { attempts: [], bestStars: {}, bestScores: {} };
+  return { attempts: [], bestStars: {}, bestScores: {}, attemptCounts: {} };
 }
 
 function saveUserStats(stats){
@@ -985,7 +985,7 @@ function renderTests(tests){
   }
 
   const userStats = loadUserStats();
-  const attemptedTestIds = new Set(Object.keys(userStats.bestScores || {}));
+  const attemptsMap = userStats.attemptCounts || {};
 
   $("quizList").innerHTML="";
   tests.forEach((test,index)=>{
@@ -1010,13 +1010,14 @@ function renderTests(tests){
     const requiredThreshold = isMonthly ? 20 : 10;
     
     const isPreparing = !isPyqOrMock && (questions < requiredThreshold);
-    const isCompleted = attemptedTestIds.has(test.id);
+    const attemptCount = attemptsMap[test.id] || (userStats.bestScores && userStats.bestScores[test.id] ? 1 : 0);
+    const isCompleted = attemptCount > 0;
     
     let statusBadgeHtml = '<span class="statusPill">Not started</span>';
     if(isPreparing){
       statusBadgeHtml = `<span class="statusPill comingsoon">Preparing (${questions}/${requiredThreshold} qns)</span>`;
     }else if(isCompleted){
-      statusBadgeHtml = '<span class="statusPill completed">Completed ✓</span>';
+      statusBadgeHtml = `<span class="statusPill completed">Completed (${attemptCount} ${attemptCount === 1 ? 'attempt' : 'attempts'}) ✓</span>`;
     }
 
     card.innerHTML=
@@ -1326,12 +1327,15 @@ function finishQuiz(timeExpired=false){
   const userStats = loadUserStats();
   const testId = selectedTest ? (selectedTest.id || "default") : "default";
 
+  if(!userStats.bestScores) userStats.bestScores = {};
+  if(!userStats.bestStars) userStats.bestStars = {};
+  if(!userStats.attemptCounts) userStats.attemptCounts = {};
+
+  userStats.attemptCounts[testId] = (userStats.attemptCounts[testId] || 0) + 1;
+
   const alreadyCompleted = userStats.bestScores && userStats.bestScores[testId];
 
   if(!alreadyCompleted){
-    if(!userStats.bestScores) userStats.bestScores = {};
-    if(!userStats.bestStars) userStats.bestStars = {};
-
     userStats.bestScores[testId] = {
       correctCount,
       totalQuestions: total,
@@ -1340,8 +1344,9 @@ function finishQuiz(timeExpired=false){
       timestamp: Date.now()
     };
     userStats.bestStars[testId] = starsEarned;
-    saveUserStats(userStats);
   }
+  
+  saveUserStats(userStats);
 
   $("scoreText").textContent = correctCount + " / " + total;
   $("gradeText").textContent = starsEarned === 3 ? "⭐⭐⭐" : starsEarned === 2 ? "⭐⭐" : starsEarned === 1 ? "⭐" : "❌";
