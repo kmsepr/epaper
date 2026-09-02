@@ -7,7 +7,7 @@ import re
 import shutil
 import random
 from datetime import datetime
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, make_response
 from bs4 import BeautifulSoup
 import xml.etree.ElementTree as ET
 import json
@@ -409,7 +409,7 @@ button{cursor:pointer}
 }
 .modalBox{
   background:var(--panel);border:1px solid var(--line);
-  border-radius:24px;padding:24px;max-width:500px;width:100%;
+  border-radius:24px;padding:24px;max-width:600px;width:100%;
   box-shadow:0 20px 40px rgba(0,0,0,0.2);animation:modalPopup .2s ease-out;
 }
 @keyframes modalPopup{
@@ -731,60 +731,137 @@ body.dark .option.wrong{background:#45262c;color:#ffabb5}
       </div>
     </header>
 
+    <!-- Admin Modal -->
     <div id="adminModal" class="modalOverlay hidden">
-      <div class="modalBox" style="max-width:550px; max-height:90vh; overflow-y:auto;">
+      <div class="modalBox" style="max-width:650px; max-height:90vh; overflow-y:auto;">
         <div class="modalHeader">
-          <h3>⚙ Admin Panel - Add Question</h3>
+          <h3 id="adminModalTitle">⚙ Admin Panel</h3>
           <button class="modalCloseBtn" id="adminModalCloseBtn">✕</button>
         </div>
         <div class="modalBody">
-          <form id="addQuestionForm" style="display:flex;flex-direction:column;gap:12px;">
-            <div class="formGroup">
-              <label>Select or Type Test ID</label>
-              <select id="adminTestIdSelect" class="formControl" required>
-                <option value="">-- Choose or enter Test ID --</option>
-              </select>
-              <input type="text" id="adminTestIdCustom" class="formControl" placeholder="Or type new testId (e.g. daily_sep_02)" style="margin-top:6px;">
+          <!-- Admin Login View -->
+          <div id="adminLoginSection">
+            <p style="margin-bottom:15px;">Please enter the admin password to manage quizzes and test sets.</p>
+            <div class="formGroup" style="margin-bottom:12px;">
+              <label>Admin Password</label>
+              <input type="password" id="adminPasswordInput" class="formControl" placeholder="Enter password (cab123)">
             </div>
-            <div class="formGroup">
-              <label>Test Title (if creating new)</label>
-              <input type="text" id="adminTestTitle" class="formControl" placeholder="e.g. Sep 02 Daily CA">
+            <div style="display:flex; align-items:center; gap:8px; margin-bottom:15px; font-size:13px;">
+              <input type="checkbox" id="adminRememberMe" style="width:16px; height:16px;">
+              <label for="adminRememberMe" style="cursor:pointer; margin:0;">Remember Me</label>
             </div>
-            <div class="formGroup">
-              <label>Question Text</label>
-              <textarea id="adminQuestionText" class="formControl" rows="3" placeholder="Enter question..." required></textarea>
+            <button type="button" class="submitBtn" id="adminLoginSubmitBtn">Login</button>
+          </div>
+
+          <!-- Admin Dashboard View -->
+          <div id="adminDashboardSection" class="hidden">
+            <!-- Tabs inside Admin Panel -->
+            <div class="tabsContainer" style="margin-bottom:15px;">
+              <button class="tabBtn active" onclick="switchAdminTab('daily')">Daily</button>
+              <button class="tabBtn" onclick="switchAdminTab('monthly')">Monthly</button>
             </div>
-            <div class="formGroup">
-              <label>Option 0</label>
-              <input type="text" id="adminOpt0" class="formControl" required>
+
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
+              <div style="font-weight:700;">Test Set:</div>
+              <button type="button" class="navBtn" id="adminNewTestBtn" style="background:var(--purple); color:white; border:0;">+ New Test</button>
             </div>
-            <div class="formGroup">
-              <label>Option 1</label>
-              <input type="text" id="adminOpt1" class="formControl" required>
-            </div>
-            <div class="formGroup">
-              <label>Option 2</label>
-              <input type="text" id="adminOpt2" class="formControl" required>
-            </div>
-            <div class="formGroup">
-              <label>Option 3</label>
-              <input type="text" id="adminOpt3" class="formControl" required>
-            </div>
-            <div class="formGroup">
-              <label>Correct Option Index (0 to 3)</label>
-              <select id="adminCorrectIndex" class="formControl">
-                <option value="0">Option 0</option>
-                <option value="1">Option 1</option>
-                <option value="2">Option 2</option>
-                <option value="3">Option 3</option>
+
+            <!-- Test Selection / Creator / Editor -->
+            <div id="adminTestSelectorContainer" class="formGroup" style="margin-bottom:15px;">
+              <select id="adminTestSelect" class="formControl">
+                <option value="">Select Test</option>
               </select>
             </div>
-            <div class="formGroup">
-              <label>Explanation (Optional)</label>
-              <textarea id="adminExplanation" class="formControl" rows="2" placeholder="Explanation..."></textarea>
+
+            <!-- Create / Edit Test Set Form -->
+            <div id="adminTestFormContainer" class="hidden" style="background:var(--bg2); padding:16px; border-radius:16px; margin-bottom:20px;">
+              <h4 id="adminTestFormHeading" style="margin:0 0 12px 0; color:var(--purple);">Create New Test Set</h4>
+              <form id="adminTestSetForm" style="display:flex;flex-direction:column;gap:10px;">
+                <input type="hidden" id="adminEditOriginalTestId">
+                <div class="formGroup">
+                  <label>Title (e.g., 2026 Sep 2)</label>
+                  <input type="text" id="adminTestTitleInput" class="formControl" required placeholder="Title">
+                </div>
+                <div class="formGroup">
+                  <label>Subtitle / Description (e.g., Aug 21&22 ca)</label>
+                  <input type="text" id="adminTestSubtitleInput" class="formControl" placeholder="Subtitle">
+                </div>
+                <div class="formGroup">
+                  <label>Topic / Category</label>
+                  <select id="adminTestTopicInput" class="formControl">
+                    <option value="daily">Daily</option>
+                    <option value="monthly">Monthly</option>
+                  </select>
+                </div>
+                <div style="display:flex; gap:10px; margin-top:5px;">
+                  <button type="submit" class="submitBtn" style="flex:1; margin-top:0;">Save Changes</button>
+                  <button type="button" class="submitBtn" id="adminCancelTestFormBtn" style="flex:1; margin-top:0; background:#716f80;">Cancel</button>
+                </div>
+              </form>
             </div>
-            <button type="submit" class="submitBtn">Add Question 🚀</button>
-          </form>
+
+            <!-- Questions Manager Section -->
+            <div id="adminQuestionsSection" class="hidden">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <h4 style="margin:0;">Questions:</h4>
+                <div style="display:flex; gap:8px;">
+                  <button type="button" class="navBtn" id="adminAddQuestionBtn" style="background:var(--purple); color:white; border:0;">Add Question</button>
+                  <button type="button" class="navBtn" id="adminEditTestBtn" style="background:#ef6c00; color:white; border:0;">✏️ Edit Test</button>
+                  <button type="button" class="navBtn" id="adminDeleteTestBtn" style="background:#d84f62; color:white; border:0;">🗑️ Delete Test</button>
+                </div>
+              </div>
+
+              <div id="adminQuestionsList" style="display:flex; flex-direction:column; gap:10px; max-height:350px; overflow-y:auto; padding-right:5px;">
+                <!-- Populated dynamically -->
+              </div>
+            </div>
+
+            <!-- Add/Edit Question Sub-Form Container -->
+            <div id="adminQuestionFormContainer" class="hidden" style="background:var(--bg2); padding:16px; border-radius:16px; margin-top:15px;">
+              <h4 id="adminQuestionFormTitle" style="margin:0 0 10px 0; color:var(--purple);">Add Question</h4>
+              <form id="adminQuestionForm" style="display:flex;flex-direction:column;gap:10px;">
+                <input type="hidden" id="adminEditQuestionId">
+                <div class="formGroup">
+                  <label>Question Text</label>
+                  <textarea id="adminQText" class="formControl" rows="2" required placeholder="Question..."></textarea>
+                </div>
+                <div class="formGroup">
+                  <label>Option 0</label>
+                  <input type="text" id="adminQOpt0" class="formControl" required>
+                </div>
+                <div class="formGroup">
+                  <label>Option 1</label>
+                  <input type="text" id="adminQOpt1" class="formControl" required>
+                </div>
+                <div class="formGroup">
+                  <label>Option 2</label>
+                  <input type="text" id="adminQOpt2" class="formControl" required>
+                </div>
+                <div class="formGroup">
+                  <label>Option 3</label>
+                  <input type="text" id="adminQOpt3" class="formControl" required>
+                </div>
+                <div class="formGroup">
+                  <label>Correct Option Index</label>
+                  <select id="adminQCorrectIndex" class="formControl">
+                    <option value="0">Option 0</option>
+                    <option value="1">Option 1</option>
+                    <option value="2">Option 2</option>
+                    <option value="3">Option 3</option>
+                  </select>
+                </div>
+                <div class="formGroup">
+                  <label>Explanation (Optional)</label>
+                  <textarea id="adminQExplanation" class="formControl" rows="2" placeholder="Explanation..."></textarea>
+                </div>
+                <div style="display:flex; gap:10px;">
+                  <button type="submit" class="submitBtn" style="flex:1; margin-top:0;">Save Question</button>
+                  <button type="button" class="submitBtn" id="adminCancelQBtn" style="flex:1; margin-top:0; background:#716f80;">Cancel</button>
+                </div>
+              </form>
+            </div>
+
+          </div>
         </div>
       </div>
     </div>
@@ -919,6 +996,10 @@ let elapsedSeconds = 0;
 let timerInterval = null;
 let currentTab = 'daily';
 
+// Admin state variables
+let adminTab = 'daily';
+let selectedAdminTestId = '';
+
 function getUserStorageKey(){
   const user = firebase.auth().currentUser;
   return user ? "ca_stats_" + user.uid : "ca_stats_guest";
@@ -1008,16 +1089,6 @@ async function showApp(){
     allTests = await apiGet("/quiz/api/tests");
     if(!Array.isArray(allTests)) throw new Error("Invalid test data.");
     
-    // Populate Admin Test Dropdown
-    const select = $("adminTestIdSelect");
-    select.innerHTML = '<option value="">-- Choose existing test --</option>';
-    allTests.forEach(t => {
-      const opt = document.createElement("option");
-      opt.value = t.id;
-      opt.textContent = `${t.title || t.id} (${t.id})`;
-      select.appendChild(opt);
-    });
-
     const pathSegments = window.location.pathname.split('/');
     const directTestId = pathSegments[pathSegments.length - 2] === 'test' ? decodeURIComponent(pathSegments[pathSegments.length - 1]) : null;
     
@@ -1485,64 +1556,332 @@ async function loadVisitorCount(){
   }
 }
 
-// Admin Modal Handlers
-$("adminModalBtn").addEventListener("click",()=>{
+// ============================================================
+// ADMIN PANEL LOGIC
+// ============================================================
+
+let isAdminAuthenticated = false;
+
+$("adminModalBtn").addEventListener("click", async ()=>{
   $("adminModal").classList.remove("hidden");
+  try {
+    const res = await apiGet("/quiz/api/admin/check");
+    if(res.isAdmin){
+      isAdminAuthenticated = true;
+      $("adminLoginSection").classList.add("hidden");
+      $("adminDashboardSection").classList.remove("hidden");
+      loadAdminTests();
+    } else {
+      isAdminAuthenticated = false;
+      $("adminLoginSection").classList.remove("hidden");
+      $("adminDashboardSection").classList.add("hidden");
+    }
+  } catch(e) {
+    $("adminLoginSection").classList.remove("hidden");
+    $("adminDashboardSection").classList.add("hidden");
+  }
 });
+
 $("adminModalCloseBtn").addEventListener("click",()=>{
   $("adminModal").classList.add("hidden");
 });
+
 $("adminModal").addEventListener("click",(e)=>{
   if(e.target === $("adminModal")){
     $("adminModal").classList.add("hidden");
   }
 });
 
-$("addQuestionForm").addEventListener("submit", async (e)=>{
-  e.preventDefault();
-  const testIdSelect = $("adminTestIdSelect").value;
-  const testIdCustom = $("adminTestIdCustom").value.trim();
-  const testId = testIdCustom || testIdSelect;
-
-  if(!testId){
-    alert("Please select or type a valid Test ID.");
-    return;
-  }
-
-  const payload = {
-    testId: testId,
-    testTitle: $("adminTestTitle").value.trim(),
-    questionText: $("adminQuestionText").value.trim(),
-    option0: $("adminOpt0").value.trim(),
-    option1: $("adminOpt1").value.trim(),
-    option2: $("adminOpt2").value.trim(),
-    option3: $("adminOpt3").value.trim(),
-    correctOptionIndex: parseInt($("adminCorrectIndex").value, 10),
-    explanation: $("adminExplanation").value.trim()
-  };
+$("adminLoginSubmitBtn").addEventListener("click", async ()=>{
+  const password = $("adminPasswordInput").value;
+  const remember = $("adminRememberMe").checked;
 
   try {
-    const res = await fetch("/quiz/api/admin/add_question", {
+    const res = await fetch("/quiz/api/admin/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
+      body: JSON.stringify({ password, remember })
     });
     const data = await res.json();
     if(res.ok && data.success){
-      alert("Question successfully added!");
-      $("addQuestionForm").reset();
-      $("adminModal").classList.add("hidden");
-      // Reload tests list
-      allTests = await apiGet("/quiz/api/tests");
-      switchTab(currentTab);
+      isAdminAuthenticated = true;
+      $("adminPasswordInput").value = "";
+      $("adminLoginSection").classList.add("hidden");
+      $("adminDashboardSection").classList.remove("hidden");
+      loadAdminTests();
     } else {
-      alert("Error: " + (data.error || "Failed to add question"));
+      alert(data.error || "Invalid password");
+    }
+  } catch(err) {
+    alert("Authentication error: " + err.message);
+  }
+});
+
+function switchAdminTab(tab){
+  adminTab = tab;
+  const buttons = document.querySelectorAll("#adminDashboardSection .tabsContainer .tabBtn");
+  buttons.forEach(b => b.classList.remove('active'));
+  if(tab === 'daily') buttons[0].classList.add('active');
+  else if(tab === 'monthly') buttons[1].classList.add('active');
+
+  selectedAdminTestId = '';
+  $("adminTestFormContainer").classList.add("hidden");
+  $("adminQuestionsSection").classList.add("hidden");
+  $("adminQuestionFormContainer").classList.add("hidden");
+  loadAdminTests();
+}
+
+function loadAdminTests(){
+  const select = $("adminTestSelect");
+  select.innerHTML = '<option value="">Select Test</option>';
+
+  const filtered = allTests.filter(t => {
+    const topicId = String(t.topicId || "").toLowerCase();
+    const title = String(t.title || "").toLowerCase();
+    const sub = String(t.subtitle || "").toLowerCase();
+    const isMonthly = topicId.includes("monthly") || title.includes("monthly") || sub.includes("monthly");
+    return adminTab === 'monthly' ? isMonthly : !isMonthly;
+  });
+
+  filtered.forEach(t => {
+    const opt = document.createElement("option");
+    opt.value = t.id;
+    opt.textContent = t.title || t.id;
+    if(t.id === selectedAdminTestId) opt.selected = true;
+    select.appendChild(opt);
+  });
+
+  if(selectedAdminTestId){
+    loadAdminQuestionsForTest(selectedAdminTestId);
+  }
+}
+
+$("adminTestSelect").addEventListener("change", (e)=>{
+  selectedAdminTestId = e.target.value;
+  $("adminTestFormContainer").classList.add("hidden");
+  $("adminQuestionFormContainer").classList.add("hidden");
+  if(selectedAdminTestId){
+    loadAdminQuestionsForTest(selectedAdminTestId);
+    $("adminQuestionsSection").classList.remove("hidden");
+  } else {
+    $("adminQuestionsSection").classList.add("hidden");
+  }
+});
+
+$("adminNewTestBtn").addEventListener("click", ()=>{
+  selectedAdminTestId = '';
+  $("adminTestSelect.value") = '';
+  $("adminTestFormHeading").textContent = "Create New Test Set";
+  $("adminEditOriginalTestId").value = "";
+  $("adminTestTitleInput").value = "";
+  $("adminTestSubtitleInput").value = "";
+  $("adminTestTopicInput").value = adminTab;
+  $("adminTestFormContainer").classList.remove("hidden");
+  $("adminQuestionsSection").classList.add("hidden");
+  $("adminQuestionFormContainer").classList.add("hidden");
+});
+
+$("adminCancelTestFormBtn").addEventListener("click", ()=>{
+  $("adminTestFormContainer").classList.add("hidden");
+  if(selectedAdminTestId) $("adminQuestionsSection").classList.remove("hidden");
+});
+
+$("adminTestSetForm").addEventListener("submit", async (e)=>{
+  e.preventDefault();
+  const originalId = $("adminEditOriginalTestId").value;
+  const title = $("adminTestTitleInput").value.trim();
+  const subtitle = $("adminTestSubtitleInput").value.trim();
+  const topicId = $("adminTestTopicInput").value;
+  const newId = title.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+
+  try {
+    const res = await fetch("/quiz/api/admin/save_test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ originalId, newId, title, subtitle, topicId })
+    });
+    const data = await res.json();
+    if(res.ok && data.success){
+      alert("Test set saved successfully!");
+      $("adminTestFormContainer").classList.add("hidden");
+      allTests = await apiGet("/quiz/api/tests");
+      selectedAdminTestId = data.testId;
+      loadAdminTests();
+    } else {
+      alert("Error: " + (data.error || "Failed to save test"));
     }
   } catch(err){
     alert("Network error: " + err.message);
   }
 });
 
+$("adminEditTestBtn").addEventListener("click", ()=>{
+  if(!selectedAdminTestId) return;
+  const test = allTests.find(t => t.id === selectedAdminTestId);
+  if(!test) return;
+
+  $("adminTestFormHeading").textContent = "Edit Test Set";
+  $("adminEditOriginalTestId").value = test.id;
+  $("adminTestTitleInput").value = test.title || "";
+  $("adminTestSubtitleInput").value = test.subtitle || "";
+  $("adminTestTopicInput").value = test.topicId || adminTab;
+  $("adminTestFormContainer").classList.remove("hidden");
+});
+
+$("adminDeleteTestBtn").addEventListener("click", async ()=>{
+  if(!selectedAdminTestId) return;
+  if(!confirm("Are you sure you want to delete this test and all its questions?")) return;
+
+  try {
+    const res = await fetch("/quiz/api/admin/delete_test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ testId: selectedAdminTestId })
+    });
+    const data = await res.json();
+    if(res.ok && data.success){
+      alert("Test deleted successfully.");
+      selectedAdminTestId = '';
+      $("adminQuestionsSection").classList.add("hidden");
+      allTests = await apiGet("/quiz/api/tests");
+      loadAdminTests();
+    } else {
+      alert("Error: " + (data.error || "Failed to delete test"));
+    }
+  } catch(err){
+    alert("Network error: " + err.message);
+  }
+});
+
+async function loadAdminQuestionsForTest(testId){
+  const container = $("adminQuestionsList");
+  container.innerHTML = '<div class="loading">Loading questions...</div>';
+  try {
+    const questions = await apiGet("/quiz/api/questions/" + encodeURIComponent(testId));
+    container.innerHTML = "";
+    if(!questions.length){
+      container.innerHTML = '<div class="empty">No questions found in this test.</div>';
+      return;
+    }
+
+    questions.forEach((q, idx)=>{
+      const card = document.createElement("div");
+      card.className = "card";
+      card.style.padding = "14px";
+      card.style.marginBottom = "8px";
+      card.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
+          <div>
+            <b>${idx + 1}. ${esc(q.questionText)}</b>
+            <div style="font-size:12px; color:var(--muted); margin-top:4px;">Ans: ${esc([q.option0,q.option1,q.option2,q.option3][q.correctOptionIndex]||"")}</div>
+          </div>
+          <div style="display:flex; gap:6px; flex:0 0 auto;">
+            <button class="navBtn editQBtn" data-id="${esc(q.id)}" style="padding:6px 10px; font-size:12px;">✏️</button>
+            <button class="navBtn deleteQBtn" data-id="${esc(q.id)}" style="padding:6px 10px; font-size:12px; background:#fff0f2; color:#d84f62;">🗑️</button>
+          </div>
+        </div>
+      `;
+
+      card.querySelector(".editQBtn").addEventListener("click", ()=>openEditQuestion(q));
+      card.querySelector(".deleteQBtn").addEventListener("click", ()=>deleteQuestion(q.id));
+      container.appendChild(card);
+    });
+  } catch(e){
+    container.innerHTML = '<div class="empty">Failed to load questions.</div>';
+  }
+}
+
+$("adminAddQuestionBtn").addEventListener("click", ()=>{
+  if(!selectedAdminTestId){
+    alert("Please select a test set first.");
+    return;
+  }
+  $("adminQuestionFormTitle").textContent = "Add Question";
+  $("adminEditQuestionId").value = "";
+  $("adminQText").value = "";
+  $("adminQOpt0").value = "";
+  $("adminQOpt1").value = "";
+  $("adminQOpt2").value = "";
+  $("adminQOpt3").value = "";
+  $("adminQCorrectIndex").value = "0";
+  $("adminQExplanation").value = "";
+  $("adminQuestionFormContainer").classList.remove("hidden");
+});
+
+$("adminCancelQBtn").addEventListener("click", ()=>{
+  $("adminQuestionFormContainer").classList.add("hidden");
+});
+
+function openEditQuestion(q){
+  $("adminQuestionFormTitle").textContent = "Edit Question";
+  $("adminEditQuestionId").value = q.id;
+  $("adminQText").value = q.questionText || "";
+  $("adminQOpt0").value = q.option0 || "";
+  $("adminQOpt1").value = q.option1 || "";
+  $("adminQOpt2").value = q.option2 || "";
+  $("adminQOpt3").value = q.option3 || "";
+  $("adminQCorrectIndex.value") = String(q.correctOptionIndex || 0);
+  $("adminQExplanation").value = q.explanation || "";
+  $("adminQuestionFormContainer").classList.remove("hidden");
+}
+
+$("adminQuestionForm").addEventListener("submit", async (e)=>{
+  e.preventDefault();
+  if(!selectedAdminTestId) return;
+
+  const payload = {
+    questionId: $("adminEditQuestionId").value,
+    testId: selectedAdminTestId,
+    questionText: $("adminQText").value.trim(),
+    option0: $("adminQOpt0").value.trim(),
+    option1: $("adminQOpt1").value.trim(),
+    option2: $("adminQOpt2").value.trim(),
+    option3: $("adminQOpt3").value.trim(),
+    correctOptionIndex: parseInt($("adminQCorrectIndex").value, 10),
+    explanation: $("adminQExplanation").value.trim()
+  };
+
+  try {
+    const res = await fetch("/quiz/api/admin/save_question", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if(res.ok && data.success){
+      alert("Question saved successfully!");
+      $("adminQuestionFormContainer").classList.add("hidden");
+      loadAdminQuestionsForTest(selectedAdminTestId);
+      allTests = await apiGet("/quiz/api/tests");
+    } else {
+      alert("Error: " + (data.error || "Failed to save question"));
+    }
+  } catch(err){
+    alert("Network error: " + err.message);
+  }
+});
+
+async function deleteQuestion(questionId){
+  if(!confirm("Delete this question?")) return;
+  try {
+    const res = await fetch("/quiz/api/admin/delete_question", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ questionId })
+    });
+    const data = await res.json();
+    if(res.ok && data.success){
+      loadAdminQuestionsForTest(selectedAdminTestId);
+      allTests = await apiGet("/quiz/api/tests");
+    } else {
+      alert("Error: " + (data.error || "Failed to delete question"));
+    }
+  } catch(err){
+    alert("Network error: " + err.message);
+  }
+}
+
+// Global modal and nav bindings
 $("infoModalBtn").addEventListener("click",()=>{
   $("instructionsModal").classList.remove("hidden");
 });
@@ -1653,6 +1992,164 @@ def quiz_visitors():
 
 
 # ============================================================
+# ADMIN AUTH & API ENDPOINTS
+# ============================================================
+
+@app.route("/quiz/api/admin/login", methods=["POST"])
+def admin_login():
+    try:
+        data = request.get_json() or {}
+        password = data.get("password", "")
+        remember = data.get("remember", False)
+
+        ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "cab123")
+
+        if password == ADMIN_PASSWORD:
+            response = jsonify({"success": True})
+            max_age = 30 * 24 * 60 * 60 if remember else None
+            response.set_cookie("admin_auth", "true", max_age=max_age, httponly=True, samesite="Lax")
+            return response
+        else:
+            return jsonify({"success": False, "error": "Incorrect admin password"}), 401
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/quiz/api/admin/check", methods=["GET"])
+def admin_check():
+    is_admin = request.cookies.get("admin_auth") == "true"
+    return jsonify({"isAdmin": is_admin})
+
+@app.route("/quiz/api/admin/save_test", methods=["POST"])
+def admin_save_test():
+    try:
+        if request.cookies.get("admin_auth") != "true":
+            return jsonify({"error": "Unauthorized"}), 401
+
+        db = get_firestore()
+        data = request.get_json() or {}
+        original_id = data.get("originalId", "")
+        title = data.get("title", "")
+        subtitle = data.get("subtitle", "")
+        topic_id = data.get("topicId", "daily")
+
+        if not title:
+            return jsonify({"error": "Title is required"}), 400
+
+        new_id = title.lower().replace("/", "-").strip()
+        new_id = re.sub(r'[^a-z0-9-_]+', '_', new_id)
+
+        test_ref = db.collection("custom_tests").document(new_id)
+
+        # If renaming or changing ID
+        if original_id and original_id != new_id:
+            old_ref = db.collection("custom_tests").document(original_id)
+            if old_ref.get().exists:
+                old_ref.delete()
+                # Migrate questions
+                q_docs = db.collection("custom_questions").where("testId", "==", original_id).stream()
+                for q_doc in q_docs:
+                    q_data = q_doc.to_dict()
+                    q_data["testId"] = new_id
+                    db.collection("custom_questions").document(q_doc.id).set(q_data)
+
+        test_ref.set({
+            "id": new_id,
+            "title": title,
+            "subtitle": subtitle,
+            "topicId": topic_id,
+            "difficulty": "Practice",
+            "updatedAt": firestore.SERVER_TIMESTAMP
+        }, merge=True)
+
+        return jsonify({"success": True, "testId": new_id})
+    except Exception as e:
+        print("[Admin Save Test Error]", e)
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/quiz/api/admin/delete_test", methods=["POST"])
+def admin_delete_test():
+    try:
+        if request.cookies.get("admin_auth") != "true":
+            return jsonify({"error": "Unauthorized"}), 401
+
+        db = get_firestore()
+        data = request.get_json() or {}
+        test_id = data.get("testId")
+
+        if not test_id:
+            return jsonify({"error": "Missing testId"}), 400
+
+        # Delete test document
+        db.collection("custom_tests").document(test_id).delete()
+
+        # Delete associated questions
+        q_docs = db.collection("custom_questions").where("testId", "==", test_id).stream()
+        for q_doc in q_docs:
+            q_doc.reference.delete()
+
+        return jsonify({"success": True})
+    except Exception as e:
+        print("[Admin Delete Test Error]", e)
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/quiz/api/admin/save_question", methods=["POST"])
+def admin_save_question():
+    try:
+        if request.cookies.get("admin_auth") != "true":
+            return jsonify({"error": "Unauthorized"}), 401
+
+        db = get_firestore()
+        data = request.get_json() or {}
+        question_id = data.get("questionId")
+        test_id = data.get("testId")
+        question_text = data.get("questionText")
+
+        if not test_id or not question_text:
+            return jsonify({"error": "Missing testId or questionText"}), 400
+
+        if question_id:
+            q_ref = db.collection("custom_questions").document(question_id)
+        else:
+            q_ref = db.collection("custom_questions").document()
+
+        q_ref.set({
+            "id": q_ref.id,
+            "testId": test_id,
+            "questionText": question_text,
+            "option0": data.get("option0", ""),
+            "option1": data.get("option1", ""),
+            "option2": data.get("option2", ""),
+            "option3": data.get("option3", ""),
+            "correctOptionIndex": int(data.get("correctOptionIndex", 0)),
+            "explanation": data.get("explanation", ""),
+            "updatedAt": firestore.SERVER_TIMESTAMP
+        }, merge=True)
+
+        return jsonify({"success": True, "questionId": q_ref.id})
+    except Exception as e:
+        print("[Admin Save Question Error]", e)
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/quiz/api/admin/delete_question", methods=["POST"])
+def admin_delete_question():
+    try:
+        if request.cookies.get("admin_auth") != "true":
+            return jsonify({"error": "Unauthorized"}), 401
+
+        db = get_firestore()
+        data = request.get_json() or {}
+        question_id = data.get("questionId")
+
+        if not question_id:
+            return jsonify({"error": "Missing questionId"}), 400
+
+        db.collection("custom_questions").document(question_id).delete()
+        return jsonify({"success": True})
+    except Exception as e:
+        print("[Admin Delete Question Error]", e)
+        return jsonify({"error": str(e)}), 500
+
+# ============================================================
 # QUIZ FIRESTORE API
 # ============================================================
 
@@ -1675,53 +2172,6 @@ def record_attempt():
 
         return jsonify({"success": True})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-
-@app.route("/quiz/api/admin/add_question", methods=["POST"])
-def admin_add_question():
-    try:
-        db = get_firestore()
-        data = request.get_json() or {}
-        test_id = data.get("testId")
-        test_title = data.get("testTitle")
-        question_text = data.get("questionText")
-
-        if not test_id or not question_text:
-            return jsonify({"error": "Missing testId or questionText"}), 400
-
-        # Ensure test document exists in custom_tests
-        test_ref = db.collection("custom_tests").document(test_id)
-        test_doc = test_ref.get()
-        if not test_doc.exists:
-            test_ref.set({
-                "id": test_id,
-                "title": test_title or test_id,
-                "subtitle": "Admin created quiz",
-                "difficulty": "Practice",
-                "createdAt": firestore.SERVER_TIMESTAMP
-            })
-        elif test_title:
-            test_ref.update({"title": test_title})
-
-        # Add question to custom_questions collection
-        q_ref = db.collection("custom_questions").document()
-        q_ref.set({
-            "id": q_ref.id,
-            "testId": test_id,
-            "questionText": question_text,
-            "option0": data.get("option0", ""),
-            "option1": data.get("option1", ""),
-            "option2": data.get("option2", ""),
-            "option3": data.get("option3", ""),
-            "correctOptionIndex": int(data.get("correctOptionIndex", 0)),
-            "explanation": data.get("explanation", ""),
-            "createdAt": firestore.SERVER_TIMESTAMP
-        })
-
-        return jsonify({"success": True, "questionId": q_ref.id})
-    except Exception as e:
-        print("[Admin Add Question Error]", e)
         return jsonify({"error": str(e)}), 500
 
 
