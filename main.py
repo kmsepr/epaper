@@ -330,7 +330,7 @@ body{
   color:var(--text);
   min-height:100vh;
 }
-button,input{font:inherit}
+button,input,textarea,select{font:inherit}
 button{cursor:pointer}
 .hidden{display:none!important}
 
@@ -366,13 +366,13 @@ button{cursor:pointer}
 }
 .navBtn:hover,.navBtn.active{background:var(--soft);color:var(--purple);border-color:#ded3ff}
 
-.infoIconBtn{
+.infoIconBtn,.adminIconBtn{
   border:1px solid var(--line);background:var(--panel);color:var(--purple);
   width:38px;height:38px;border-radius:50%;font-size:16px;font-weight:800;
   display:flex;align-items:center;justify-content:center;cursor:pointer;
-  transition:.15s;box-shadow:var(--shadow);
+  transition:.15s;box-shadow:var(--shadow);text-decoration:none;
 }
-.infoIconBtn:hover{background:var(--soft);border-color:#ded3ff}
+.infoIconBtn:hover,.adminIconBtn:hover{background:var(--soft);border-color:#ded3ff}
 
 .userChip{
   display:flex;align-items:center;gap:8px;
@@ -521,8 +521,8 @@ body.dark .quizMeta{color:#c0bdce}
   gap:8px;
 }
 
-.profileScreen{max-width:800px;margin:auto;padding:24px 0}
-.profileCard{
+.profileScreen,.adminScreen{max-width:800px;margin:auto;padding:24px 0}
+.profileCard,.adminCard{
   background:var(--panel);
   border:1px solid var(--line);
   border-radius:24px;
@@ -530,7 +530,7 @@ body.dark .quizMeta{color:#c0bdce}
   box-shadow:var(--shadow);
   display:flex;
   flex-direction:column;
-  gap:24px;
+  gap:20px;
 }
 .profileHeaderInfo{
   display:flex;
@@ -576,6 +576,18 @@ body.dark .quizMeta{color:#c0bdce}
 .logoutActionBtn{
   background:#fff0f2;
   color:#d84f62;
+}
+
+.formGroup{display:flex;flex-direction:column;gap:6px}
+.formGroup label{font-size:13px;font-weight:700;color:var(--muted)}
+.formControl{
+  width:100%;border:1px solid var(--line);background:var(--bg2);
+  color:var(--text);border-radius:14px;padding:12px 14px;outline:none;
+}
+.formControl:focus{border-color:var(--purple)}
+.submitBtn{
+  border:0;border-radius:14px;padding:14px;background:linear-gradient(135deg,#6755e8,#7047aa);
+  color:white;font-weight:800;margin-top:10px;
 }
 
 .visitor{
@@ -711,12 +723,71 @@ body.dark .option.wrong{background:#45262c;color:#ffabb5}
         <nav class="nav">
           <button class="navBtn active" id="homeNav" type="button" title="Home">🏠</button>
         </nav>
+        <button class="adminIconBtn" id="adminModalBtn" title="Admin Panel">⚙</button>
         <button class="infoIconBtn" id="infoModalBtn" title="Instructions to Candidates">ℹ</button>
         <div class="userChip" id="topProfileChip" title="Go to Profile">
           <div class="userAvatar" id="userAvatar">S</div>
         </div>
       </div>
     </header>
+
+    <div id="adminModal" class="modalOverlay hidden">
+      <div class="modalBox" style="max-width:550px; max-height:90vh; overflow-y:auto;">
+        <div class="modalHeader">
+          <h3>⚙ Admin Panel - Add Question</h3>
+          <button class="modalCloseBtn" id="adminModalCloseBtn">✕</button>
+        </div>
+        <div class="modalBody">
+          <form id="addQuestionForm" style="display:flex;flex-direction:column;gap:12px;">
+            <div class="formGroup">
+              <label>Select or Type Test ID</label>
+              <select id="adminTestIdSelect" class="formControl" required>
+                <option value="">-- Choose or enter Test ID --</option>
+              </select>
+              <input type="text" id="adminTestIdCustom" class="formControl" placeholder="Or type new testId (e.g. daily_sep_02)" style="margin-top:6px;">
+            </div>
+            <div class="formGroup">
+              <label>Test Title (if creating new)</label>
+              <input type="text" id="adminTestTitle" class="formControl" placeholder="e.g. Sep 02 Daily CA">
+            </div>
+            <div class="formGroup">
+              <label>Question Text</label>
+              <textarea id="adminQuestionText" class="formControl" rows="3" placeholder="Enter question..." required></textarea>
+            </div>
+            <div class="formGroup">
+              <label>Option 0</label>
+              <input type="text" id="adminOpt0" class="formControl" required>
+            </div>
+            <div class="formGroup">
+              <label>Option 1</label>
+              <input type="text" id="adminOpt1" class="formControl" required>
+            </div>
+            <div class="formGroup">
+              <label>Option 2</label>
+              <input type="text" id="adminOpt2" class="formControl" required>
+            </div>
+            <div class="formGroup">
+              <label>Option 3</label>
+              <input type="text" id="adminOpt3" class="formControl" required>
+            </div>
+            <div class="formGroup">
+              <label>Correct Option Index (0 to 3)</label>
+              <select id="adminCorrectIndex" class="formControl">
+                <option value="0">Option 0</option>
+                <option value="1">Option 1</option>
+                <option value="2">Option 2</option>
+                <option value="3">Option 3</option>
+              </select>
+            </div>
+            <div class="formGroup">
+              <label>Explanation (Optional)</label>
+              <textarea id="adminExplanation" class="formControl" rows="2" placeholder="Explanation..."></textarea>
+            </div>
+            <button type="submit" class="submitBtn">Add Question 🚀</button>
+          </form>
+        </div>
+      </div>
+    </div>
 
     <div id="instructionsModal" class="modalOverlay hidden">
       <div class="modalBox">
@@ -937,6 +1008,16 @@ async function showApp(){
     allTests = await apiGet("/quiz/api/tests");
     if(!Array.isArray(allTests)) throw new Error("Invalid test data.");
     
+    // Populate Admin Test Dropdown
+    const select = $("adminTestIdSelect");
+    select.innerHTML = '<option value="">-- Choose existing test --</option>';
+    allTests.forEach(t => {
+      const opt = document.createElement("option");
+      opt.value = t.id;
+      opt.textContent = `${t.title || t.id} (${t.id})`;
+      select.appendChild(opt);
+    });
+
     const pathSegments = window.location.pathname.split('/');
     const directTestId = pathSegments[pathSegments.length - 2] === 'test' ? decodeURIComponent(pathSegments[pathSegments.length - 1]) : null;
     
@@ -1344,7 +1425,6 @@ function finishQuiz(timeExpired=false){
     saveUserStats(userStats);
   }
 
-  // Increment global attempt count via backend API
   fetch("/quiz/api/attempt", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1404,6 +1484,64 @@ async function loadVisitorCount(){
     console.error("[Visitor Counter]",error);
   }
 }
+
+// Admin Modal Handlers
+$("adminModalBtn").addEventListener("click",()=>{
+  $("adminModal").classList.remove("hidden");
+});
+$("adminModalCloseBtn").addEventListener("click",()=>{
+  $("adminModal").classList.add("hidden");
+});
+$("adminModal").addEventListener("click",(e)=>{
+  if(e.target === $("adminModal")){
+    $("adminModal").classList.add("hidden");
+  }
+});
+
+$("addQuestionForm").addEventListener("submit", async (e)=>{
+  e.preventDefault();
+  const testIdSelect = $("adminTestIdSelect").value;
+  const testIdCustom = $("adminTestIdCustom").value.trim();
+  const testId = testIdCustom || testIdSelect;
+
+  if(!testId){
+    alert("Please select or type a valid Test ID.");
+    return;
+  }
+
+  const payload = {
+    testId: testId,
+    testTitle: $("adminTestTitle").value.trim(),
+    questionText: $("adminQuestionText").value.trim(),
+    option0: $("adminOpt0").value.trim(),
+    option1: $("adminOpt1").value.trim(),
+    option2: $("adminOpt2").value.trim(),
+    option3: $("adminOpt3").value.trim(),
+    correctOptionIndex: parseInt($("adminCorrectIndex").value, 10),
+    explanation: $("adminExplanation").value.trim()
+  };
+
+  try {
+    const res = await fetch("/quiz/api/admin/add_question", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if(res.ok && data.success){
+      alert("Question successfully added!");
+      $("addQuestionForm").reset();
+      $("adminModal").classList.add("hidden");
+      // Reload tests list
+      allTests = await apiGet("/quiz/api/tests");
+      switchTab(currentTab);
+    } else {
+      alert("Error: " + (data.error || "Failed to add question"));
+    }
+  } catch(err){
+    alert("Network error: " + err.message);
+  }
+});
 
 $("infoModalBtn").addEventListener("click",()=>{
   $("instructionsModal").classList.remove("hidden");
@@ -1537,6 +1675,53 @@ def record_attempt():
 
         return jsonify({"success": True})
     except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/quiz/api/admin/add_question", methods=["POST"])
+def admin_add_question():
+    try:
+        db = get_firestore()
+        data = request.get_json() or {}
+        test_id = data.get("testId")
+        test_title = data.get("testTitle")
+        question_text = data.get("questionText")
+
+        if not test_id or not question_text:
+            return jsonify({"error": "Missing testId or questionText"}), 400
+
+        # Ensure test document exists in custom_tests
+        test_ref = db.collection("custom_tests").document(test_id)
+        test_doc = test_ref.get()
+        if not test_doc.exists:
+            test_ref.set({
+                "id": test_id,
+                "title": test_title or test_id,
+                "subtitle": "Admin created quiz",
+                "difficulty": "Practice",
+                "createdAt": firestore.SERVER_TIMESTAMP
+            })
+        elif test_title:
+            test_ref.update({"title": test_title})
+
+        # Add question to custom_questions collection
+        q_ref = db.collection("custom_questions").document()
+        q_ref.set({
+            "id": q_ref.id,
+            "testId": test_id,
+            "questionText": question_text,
+            "option0": data.get("option0", ""),
+            "option1": data.get("option1", ""),
+            "option2": data.get("option2", ""),
+            "option3": data.get("option3", ""),
+            "correctOptionIndex": int(data.get("correctOptionIndex", 0)),
+            "explanation": data.get("explanation", ""),
+            "createdAt": firestore.SERVER_TIMESTAMP
+        })
+
+        return jsonify({"success": True, "questionId": q_ref.id})
+    except Exception as e:
+        print("[Admin Add Question Error]", e)
         return jsonify({"error": str(e)}), 500
 
 
