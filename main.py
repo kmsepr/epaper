@@ -744,7 +744,7 @@ body.dark .option.wrong{background:#45262c;color:#ffabb5}
             <p style="margin-bottom:15px;">Please enter the admin password to manage quizzes and test sets.</p>
             <div class="formGroup" style="margin-bottom:12px;">
               <label>Admin Password</label>
-              <input type="password" id="adminPasswordInput" class="formControl" placeholder="Enter password (cab123)">
+              <input type="password" id="adminPasswordInput" class="formControl" placeholder="Enter password">
             </div>
             <div style="display:flex; align-items:center; gap:8px; margin-bottom:15px; font-size:13px;">
               <input type="checkbox" id="adminRememberMe" style="width:16px; height:16px;">
@@ -1670,7 +1670,7 @@ $("adminTestSelect").addEventListener("change", (e)=>{
 
 $("adminNewTestBtn").addEventListener("click", ()=>{
   selectedAdminTestId = '';
-  $("adminTestSelect.value") = '';
+  $("adminTestSelect").value = '';
   $("adminTestFormHeading").textContent = "Create New Test Set";
   $("adminEditOriginalTestId").value = "";
   $("adminTestTitleInput").value = "";
@@ -1820,7 +1820,7 @@ function openEditQuestion(q){
   $("adminQOpt1").value = q.option1 || "";
   $("adminQOpt2").value = q.option2 || "";
   $("adminQOpt3").value = q.option3 || "";
-  $("adminQCorrectIndex.value") = String(q.correctOptionIndex || 0);
+  $("adminQCorrectIndex").value = String(q.correctOptionIndex || 0);
   $("adminQExplanation").value = q.explanation || "";
   $("adminQuestionFormContainer").classList.remove("hidden");
 }
@@ -2040,12 +2040,10 @@ def admin_save_test():
 
         test_ref = db.collection("custom_tests").document(new_id)
 
-        # If renaming or changing ID
         if original_id and original_id != new_id:
             old_ref = db.collection("custom_tests").document(original_id)
             if old_ref.get().exists:
                 old_ref.delete()
-                # Migrate questions
                 q_docs = db.collection("custom_questions").where("testId", "==", original_id).stream()
                 for q_doc in q_docs:
                     q_data = q_doc.to_dict()
@@ -2079,10 +2077,8 @@ def admin_delete_test():
         if not test_id:
             return jsonify({"error": "Missing testId"}), 400
 
-        # Delete test document
         db.collection("custom_tests").document(test_id).delete()
 
-        # Delete associated questions
         q_docs = db.collection("custom_questions").where("testId", "==", test_id).stream()
         for q_doc in q_docs:
             q_doc.reference.delete()
