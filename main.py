@@ -800,24 +800,8 @@ body.dark .option.wrong{background:#45262c;color:#ffabb5}
               </form>
             </div>
 
-            <!-- Questions Manager Section -->
-            <div id="adminQuestionsSection" class="hidden">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                <h4 style="margin:0;">Questions:</h4>
-                <div style="display:flex; gap:8px;">
-                  <button type="button" class="navBtn" id="adminAddQuestionBtn" style="background:var(--purple); color:white; border:0;">Add Question</button>
-                  <button type="button" class="navBtn" id="adminEditTestBtn" style="background:#ef6c00; color:white; border:0;">✏️ Edit Test</button>
-                  <button type="button" class="navBtn" id="adminDeleteTestBtn" style="background:#d84f62; color:white; border:0;">🗑️ Delete Test</button>
-                </div>
-              </div>
-
-              <div id="adminQuestionsList" style="display:flex; flex-direction:column; gap:10px; max-height:350px; overflow-y:auto; padding-right:5px;">
-                <!-- Populated dynamically -->
-              </div>
-            </div>
-
-            <!-- Add/Edit Question Sub-Form Container -->
-            <div id="adminQuestionFormContainer" class="hidden" style="background:var(--bg2); padding:16px; border-radius:16px; margin-top:15px;">
+            <!-- Add/Edit Question Sub-Form Container (Moved to Top of Questions Section) -->
+            <div id="adminQuestionFormContainer" class="hidden" style="background:var(--bg2); padding:16px; border-radius:16px; margin-bottom:20px;">
               <h4 id="adminQuestionFormTitle" style="margin:0 0 10px 0; color:var(--purple);">Add Question</h4>
               <form id="adminQuestionForm" style="display:flex;flex-direction:column;gap:10px;">
                 <input type="hidden" id="adminEditQuestionId">
@@ -859,6 +843,22 @@ body.dark .option.wrong{background:#45262c;color:#ffabb5}
                   <button type="button" class="submitBtn" id="adminCancelQBtn" style="flex:1; margin-top:0; background:#716f80;">Cancel</button>
                 </div>
               </form>
+            </div>
+
+            <!-- Questions Manager Section -->
+            <div id="adminQuestionsSection" class="hidden">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <h4 style="margin:0;">Questions:</h4>
+                <div style="display:flex; gap:8px;">
+                  <button type="button" class="navBtn" id="adminAddQuestionBtn" style="background:var(--purple); color:white; border:0;">Add Question</button>
+                  <button type="button" class="navBtn" id="adminEditTestBtn" style="background:#ef6c00; color:white; border:0;">✏️ Edit Test</button>
+                  <button type="button" class="navBtn" id="adminDeleteTestBtn" style="background:#d84f62; color:white; border:0;">🗑️ Delete Test</button>
+                </div>
+              </div>
+
+              <div id="adminQuestionsList" style="display:flex; flex-direction:column; gap:10px; max-height:350px; overflow-y:auto; padding-right:5px;">
+                <!-- Populated dynamically -->
+              </div>
             </div>
 
           </div>
@@ -1806,6 +1806,7 @@ $("adminAddQuestionBtn").addEventListener("click", ()=>{
   $("adminQCorrectIndex").value = "0";
   $("adminQExplanation").value = "";
   $("adminQuestionFormContainer").classList.remove("hidden");
+  $("adminQuestionFormContainer").scrollIntoView({ behavior: 'smooth' });
 });
 
 $("adminCancelQBtn").addEventListener("click", ()=>{
@@ -1823,6 +1824,7 @@ function openEditQuestion(q){
   $("adminQCorrectIndex").value = String(q.correctOptionIndex || 0);
   $("adminQExplanation").value = q.explanation || "";
   $("adminQuestionFormContainer").classList.remove("hidden");
+  $("adminQuestionFormContainer").scrollIntoView({ behavior: 'smooth' });
 }
 
 $("adminQuestionForm").addEventListener("submit", async (e)=>{
