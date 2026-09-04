@@ -409,7 +409,7 @@ button{cursor:pointer}
 }
 .modalBox{
   background:var(--panel);border:1px solid var(--line);
-  border-radius:24px;padding:24px;max-width:600px;width:100%;
+  border-radius:24px;padding:24px;max-width:650px;width:100%;
   box-shadow:0 20px 40px rgba(0,0,0,0.2);animation:modalPopup .2s ease-out;
 }
 @keyframes modalPopup{
@@ -741,7 +741,7 @@ body.dark .option.wrong{background:#45262c;color:#ffabb5}
         <div class="modalBody">
           <!-- Admin Login View -->
           <div id="adminLoginSection">
-            <p style="margin-bottom:15px;">Please enter the admin password to manage quizzes and test sets.</p>
+            <p style="margin-bottom:15px;">Please enter the admin password to manage quizzes and notes.</p>
             <div class="formGroup" style="margin-bottom:12px;">
               <label>Admin Password</label>
               <input type="password" id="adminPasswordInput" class="formControl" placeholder="Enter password">
@@ -755,109 +755,157 @@ body.dark .option.wrong{background:#45262c;color:#ffabb5}
 
           <!-- Admin Dashboard View -->
           <div id="adminDashboardSection" class="hidden">
-            <!-- Tabs inside Admin Panel -->
+            <!-- Top Master Section Tabs -->
             <div class="tabsContainer" style="margin-bottom:15px;">
-              <button class="tabBtn active" onclick="switchAdminTab('daily')">Daily</button>
-              <button class="tabBtn" onclick="switchAdminTab('monthly')">Monthly</button>
+              <button class="tabBtn active" id="masterTabQuiz" onclick="switchMasterAdminTab('quiz')">📝 Quizzes</button>
+              <button class="tabBtn" id="masterTabNotes" onclick="switchMasterAdminTab('notes')">📖 Notes</button>
             </div>
 
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
-              <div style="font-weight:700;">Test Set:</div>
-              <button type="button" class="navBtn" id="adminNewTestBtn" style="background:var(--purple); color:white; border:0;">+ New Test</button>
-            </div>
-
-            <!-- Test Selection / Creator / Editor -->
-            <div id="adminTestSelectorContainer" class="formGroup" style="margin-bottom:15px;">
-              <select id="adminTestSelect" class="formControl">
-                <option value="">Select Test</option>
-              </select>
-            </div>
-
-            <!-- Create / Edit Test Set Form -->
-            <div id="adminTestFormContainer" class="hidden" style="background:var(--bg2); padding:16px; border-radius:16px; margin-bottom:20px;">
-              <h4 id="adminTestFormHeading" style="margin:0 0 12px 0; color:var(--purple);">Create New Test Set</h4>
-              <form id="adminTestSetForm" style="display:flex;flex-direction:column;gap:10px;">
-                <input type="hidden" id="adminEditOriginalTestId">
-                <div class="formGroup">
-                  <label>Title (e.g., 2026 Sep 2)</label>
-                  <input type="text" id="adminTestTitleInput" class="formControl" required placeholder="Title">
-                </div>
-                <div class="formGroup">
-                  <label>Subtitle / Description (e.g., Aug 21&22 ca)</label>
-                  <input type="text" id="adminTestSubtitleInput" class="formControl" placeholder="Subtitle">
-                </div>
-                <div class="formGroup">
-                  <label>Topic / Category</label>
-                  <select id="adminTestTopicInput" class="formControl">
-                    <option value="daily">Daily</option>
-                    <option value="monthly">Monthly</option>
-                  </select>
-                </div>
-                <div style="display:flex; gap:10px; margin-top:5px;">
-                  <button type="submit" class="submitBtn" style="flex:1; margin-top:0;">Save Changes</button>
-                  <button type="button" class="submitBtn" id="adminCancelTestFormBtn" style="flex:1; margin-top:0; background:#716f80;">Cancel</button>
-                </div>
-              </form>
-            </div>
-
-            <!-- Add/Edit Question Sub-Form Container (Moved to Top of Questions Section) -->
-            <div id="adminQuestionFormContainer" class="hidden" style="background:var(--bg2); padding:16px; border-radius:16px; margin-bottom:20px;">
-              <h4 id="adminQuestionFormTitle" style="margin:0 0 10px 0; color:var(--purple);">Add Question</h4>
-              <form id="adminQuestionForm" style="display:flex;flex-direction:column;gap:10px;">
-                <input type="hidden" id="adminEditQuestionId">
-                <div class="formGroup">
-                  <label>Question Text</label>
-                  <textarea id="adminQText" class="formControl" rows="2" required placeholder="Question..."></textarea>
-                </div>
-                <div class="formGroup">
-                  <label>Option 0</label>
-                  <input type="text" id="adminQOpt0" class="formControl" required>
-                </div>
-                <div class="formGroup">
-                  <label>Option 1</label>
-                  <input type="text" id="adminQOpt1" class="formControl" required>
-                </div>
-                <div class="formGroup">
-                  <label>Option 2</label>
-                  <input type="text" id="adminQOpt2" class="formControl" required>
-                </div>
-                <div class="formGroup">
-                  <label>Option 3</label>
-                  <input type="text" id="adminQOpt3" class="formControl" required>
-                </div>
-                <div class="formGroup">
-                  <label>Correct Option Index</label>
-                  <select id="adminQCorrectIndex" class="formControl">
-                    <option value="0">Option 0</option>
-                    <option value="1">Option 1</option>
-                    <option value="2">Option 2</option>
-                    <option value="3">Option 3</option>
-                  </select>
-                </div>
-                <div class="formGroup">
-                  <label>Explanation (Optional)</label>
-                  <textarea id="adminQExplanation" class="formControl" rows="2" placeholder="Explanation..."></textarea>
-                </div>
-                <div style="display:flex; gap:10px;">
-                  <button type="submit" class="submitBtn" style="flex:1; margin-top:0;">Save Question</button>
-                  <button type="button" class="submitBtn" id="adminCancelQBtn" style="flex:1; margin-top:0; background:#716f80;">Cancel</button>
-                </div>
-              </form>
-            </div>
-
-            <!-- Questions Manager Section -->
-            <div id="adminQuestionsSection" class="hidden">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                <h4 style="margin:0;">Questions:</h4>
-                <div style="display:flex; gap:8px;">
-                  <button type="button" class="navBtn" id="adminAddQuestionBtn" style="background:var(--purple); color:white; border:0;">Add Question</button>
-                  <button type="button" class="navBtn" id="adminEditTestBtn" style="background:#ef6c00; color:white; border:0;">✏️ Edit Test</button>
-                  <button type="button" class="navBtn" id="adminDeleteTestBtn" style="background:#d84f62; color:white; border:0;">🗑️ Delete Test</button>
-                </div>
+            <!-- ================= QUIZ ADMIN SECTION ================= -->
+            <div id="adminQuizManagerSection">
+              <div class="tabsContainer" style="margin-bottom:15px;">
+                <button class="tabBtn active" onclick="switchAdminTab('daily')">Daily</button>
+                <button class="tabBtn" onclick="switchAdminTab('monthly')">Monthly</button>
               </div>
 
-              <div id="adminQuestionsList" style="display:flex; flex-direction:column; gap:10px; max-height:350px; overflow-y:auto; padding-right:5px;">
-                <!-- Populated dynamically -->
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
+                <div style="font-weight:700;">Test Set:</div>
+                <button type="button" class="navBtn" id="adminNewTestBtn" style="background:var(--purple); color:white; border:0;">+ New Test</button>
+              </div>
+
+              <div id="adminTestSelectorContainer" class="formGroup" style="margin-bottom:15px;">
+                <select id="adminTestSelect" class="formControl">
+                  <option value="">Select Test</option>
+                </select>
+              </div>
+
+              <!-- Create / Edit Test Set Form -->
+              <div id="adminTestFormContainer" class="hidden" style="background:var(--bg2); padding:16px; border-radius:16px; margin-bottom:20px;">
+                <h4 id="adminTestFormHeading" style="margin:0 0 12px 0; color:var(--purple);">Create New Test Set</h4>
+                <form id="adminTestSetForm" style="display:flex;flex-direction:column;gap:10px;">
+                  <input type="hidden" id="adminEditOriginalTestId">
+                  <div class="formGroup">
+                    <label>Title (e.g., 2026 Sep 2)</label>
+                    <input type="text" id="adminTestTitleInput" class="formControl" required placeholder="Title">
+                  </div>
+                  <div class="formGroup">
+                    <label>Subtitle / Description (e.g., Aug 21&22 ca)</label>
+                    <input type="text" id="adminTestSubtitleInput" class="formControl" placeholder="Subtitle">
+                  </div>
+                  <div class="formGroup">
+                    <label>Topic / Category</label>
+                    <select id="adminTestTopicInput" class="formControl">
+                      <option value="daily">Daily</option>
+                      <option value="monthly">Monthly</option>
+                    </select>
+                  </div>
+                  <div style="display:flex; gap:10px; margin-top:5px;">
+                    <button type="submit" class="submitBtn" style="flex:1; margin-top:0;">Save Changes</button>
+                    <button type="button" class="submitBtn" id="adminCancelTestFormBtn" style="flex:1; margin-top:0; background:#716f80;">Cancel</button>
+                  </div>
+                </form>
+              </div>
+
+              <!-- Add/Edit Question Sub-Form Container (Displayed on Top) -->
+              <div id="adminQuestionFormContainer" class="hidden" style="background:var(--bg2); padding:16px; border-radius:16px; margin-bottom:20px;">
+                <h4 id="adminQuestionFormTitle" style="margin:0 0 10px 0; color:var(--purple);">Add Question</h4>
+                <form id="adminQuestionForm" style="display:flex;flex-direction:column;gap:10px;">
+                  <input type="hidden" id="adminEditQuestionId">
+                  <div class="formGroup">
+                    <label>Question Text</label>
+                    <textarea id="adminQText" class="formControl" rows="2" required placeholder="Question..."></textarea>
+                  </div>
+                  <div class="formGroup">
+                    <label>Option 0</label>
+                    <input type="text" id="adminQOpt0" class="formControl" required>
+                  </div>
+                  <div class="formGroup">
+                    <label>Option 1</label>
+                    <input type="text" id="adminQOpt1" class="formControl" required>
+                  </div>
+                  <div class="formGroup">
+                    <label>Option 2</label>
+                    <input type="text" id="adminQOpt2" class="formControl" required>
+                  </div>
+                  <div class="formGroup">
+                    <label>Option 3</label>
+                    <input type="text" id="adminQOpt3" class="formControl" required>
+                  </div>
+                  <div class="formGroup">
+                    <label>Correct Option Index</label>
+                    <select id="adminQCorrectIndex" class="formControl">
+                      <option value="0">Option 0</option>
+                      <option value="1">Option 1</option>
+                      <option value="2">Option 2</option>
+                      <option value="3">Option 3</option>
+                    </select>
+                  </div>
+                  <div class="formGroup">
+                    <label>Explanation (Optional)</label>
+                    <textarea id="adminQExplanation" class="formControl" rows="2" placeholder="Explanation..."></textarea>
+                  </div>
+                  <div style="display:flex; gap:10px;">
+                    <button type="submit" class="submitBtn" style="flex:1; margin-top:0;">Save Question</button>
+                    <button type="button" class="submitBtn" id="adminCancelQBtn" style="flex:1; margin-top:0; background:#716f80;">Cancel</button>
+                  </div>
+                </form>
+              </div>
+
+              <!-- Questions Manager Section -->
+              <div id="adminQuestionsSection" class="hidden">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                  <h4 style="margin:0;">Questions:</h4>
+                  <div style="display:flex; gap:8px;">
+                    <button type="button" class="navBtn" id="adminAddQuestionBtn" style="background:var(--purple); color:white; border:0;">Add Question</button>
+                    <button type="button" class="navBtn" id="adminEditTestBtn" style="background:#ef6c00; color:white; border:0;">✏️ Edit Test</button>
+                    <button type="button" class="navBtn" id="adminDeleteTestBtn" style="background:#d84f62; color:white; border:0;">🗑️ Delete Test</button>
+                  </div>
+                </div>
+
+                <div id="adminQuestionsList" style="display:flex; flex-direction:column; gap:10px; max-height:350px; overflow-y:auto; padding-right:5px;">
+                  <!-- Populated dynamically -->
+                </div>
+              </div>
+            </div>
+
+            <!-- ================= NOTES ADMIN SECTION ================= -->
+            <div id="adminNotesManagerSection" class="hidden">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
+                <h4 style="margin:0; color:var(--purple);">📖 Daily Notes Manager</h4>
+                <button type="button" class="navBtn" id="adminNewNoteBtn" style="background:var(--purple); color:white; border:0;">+ New Note</button>
+              </div>
+
+              <!-- Add/Edit Note Form -->
+              <div id="adminNoteFormContainer" class="hidden" style="background:var(--bg2); padding:16px; border-radius:16px; margin-bottom:20px;">
+                <h4 id="adminNoteFormHeading" style="margin:0 0 12px 0; color:var(--purple);">Create New Note</h4>
+                <form id="adminNoteForm" style="display:flex;flex-direction:column;gap:10px;">
+                  <input type="hidden" id="adminNoteId">
+                  <div class="formGroup">
+                    <label>Date String (yyyy-MM-dd)</label>
+                    <input type="text" id="adminNoteDateString" class="formControl" required placeholder="e.g. 2026-09-04">
+                  </div>
+                  <div class="formGroup">
+                    <label>Title</label>
+                    <input type="text" id="adminNoteTitle" class="formControl" required placeholder="Note Title">
+                  </div>
+                  <div class="formGroup">
+                    <label>Content / Body</label>
+                    <textarea id="adminNoteContent" class="formControl" rows="4" required placeholder="Note contents..."></textarea>
+                  </div>
+                  <div class="formGroup">
+                    <label>Category</label>
+                    <input type="text" id="adminNoteCategory" class="formControl" value="General">
+                  </div>
+                  <div style="display:flex; gap:10px; margin-top:5px;">
+                    <button type="submit" class="submitBtn" style="flex:1; margin-top:0;">Save Note</button>
+                    <button type="button" class="submitBtn" id="adminCancelNoteBtn" style="flex:1; margin-top:0; background:#716f80;">Cancel</button>
+                  </div>
+                </form>
+              </div>
+
+              <!-- Notes List -->
+              <div id="adminNotesList" style="display:flex; flex-direction:column; gap:10px; max-height:400px; overflow-y:auto; padding-right:5px;">
+                <div class="loading">Loading notes...</div>
               </div>
             </div>
 
@@ -999,6 +1047,7 @@ let currentTab = 'daily';
 // Admin state variables
 let adminTab = 'daily';
 let selectedAdminTestId = '';
+let masterAdminTab = 'quiz';
 
 function getUserStorageKey(){
   const user = firebase.auth().currentUser;
@@ -1571,6 +1620,7 @@ $("adminModalBtn").addEventListener("click", async ()=>{
       $("adminLoginSection").classList.add("hidden");
       $("adminDashboardSection").classList.remove("hidden");
       loadAdminTests();
+      if(masterAdminTab === 'notes') loadAdminNotes();
     } else {
       isAdminAuthenticated = false;
       $("adminLoginSection").classList.remove("hidden");
@@ -1617,9 +1667,26 @@ $("adminLoginSubmitBtn").addEventListener("click", async ()=>{
   }
 });
 
+function switchMasterAdminTab(tab){
+  masterAdminTab = tab;
+  $("masterTabQuiz").classList.remove('active');
+  $("masterTabNotes").classList.remove('active');
+  if(tab === 'quiz'){
+    $("masterTabQuiz").classList.add('active');
+    $("adminQuizManagerSection").classList.remove('hidden');
+    $("adminNotesManagerSection").classList.add('hidden');
+    loadAdminTests();
+  } else {
+    $("masterTabNotes").classList.add('active');
+    $("adminQuizManagerSection").classList.add('hidden');
+    $("adminNotesManagerSection").classList.remove('hidden');
+    loadAdminNotes();
+  }
+}
+
 function switchAdminTab(tab){
   adminTab = tab;
-  const buttons = document.querySelectorAll("#adminDashboardSection .tabsContainer .tabBtn");
+  const buttons = document.querySelectorAll("#adminQuizManagerSection .tabsContainer .tabBtn");
   buttons.forEach(b => b.classList.remove('active'));
   if(tab === 'daily') buttons[0].classList.add('active');
   else if(tab === 'monthly') buttons[1].classList.add('active');
@@ -1679,6 +1746,7 @@ $("adminNewTestBtn").addEventListener("click", ()=>{
   $("adminTestFormContainer").classList.remove("hidden");
   $("adminQuestionsSection").classList.add("hidden");
   $("adminQuestionFormContainer").classList.add("hidden");
+  $("adminTestFormContainer").scrollIntoView({ behavior: 'smooth' });
 });
 
 $("adminCancelTestFormBtn").addEventListener("click", ()=>{
@@ -1726,6 +1794,7 @@ $("adminEditTestBtn").addEventListener("click", ()=>{
   $("adminTestSubtitleInput").value = test.subtitle || "";
   $("adminTestTopicInput").value = test.topicId || adminTab;
   $("adminTestFormContainer").classList.remove("hidden");
+  $("adminTestFormContainer").scrollIntoView({ behavior: 'smooth' });
 });
 
 $("adminDeleteTestBtn").addEventListener("click", async ()=>{
@@ -1883,6 +1952,123 @@ async function deleteQuestion(questionId){
   }
 }
 
+// ============================================================
+// ADMIN NOTES LOGIC
+// ============================================================
+
+async function loadAdminNotes(){
+  const container = $("adminNotesList");
+  container.innerHTML = '<div class="loading">Loading notes...</div>';
+  try {
+    const notes = await apiGet("/quiz/api/admin/notes");
+    container.innerHTML = "";
+    if(!notes.length){
+      container.innerHTML = '<div class="empty">No daily notes found.</div>';
+      return;
+    }
+
+    notes.forEach((note)=>{
+      const card = document.createElement("div");
+      card.className = "card";
+      card.style.padding = "14px";
+      card.style.marginBottom = "8px";
+      card.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
+          <div>
+            <b>[${esc(note.dateString)}] ${esc(note.title)}</b>
+            <div style="font-size:12px; color:var(--muted); margin-top:4px;">${esc(note.content.substring(0, 80))}...</div>
+          </div>
+          <div style="display:flex; gap:6px; flex:0 0 auto;">
+            <button class="navBtn editNoteBtn" data-id="${esc(note.id)}" style="padding:6px 10px; font-size:12px;">✏️</button>
+            <button class="navBtn deleteNoteBtn" data-id="${esc(note.id)}" style="padding:6px 10px; font-size:12px; background:#fff0f2; color:#d84f62;">🗑️</button>
+          </div>
+        </div>
+      `;
+
+      card.querySelector(".editNoteBtn").addEventListener("click", ()=>openEditNote(note));
+      card.querySelector(".deleteNoteBtn").addEventListener("click", ()=>deleteNote(note.id));
+      container.appendChild(card);
+    });
+  } catch(e){
+    container.innerHTML = '<div class="empty">Failed to load notes.</div>';
+  }
+}
+
+$("adminNewNoteBtn").addEventListener("click", ()=>{
+  $("adminNoteFormHeading").textContent = "Create New Note";
+  $("adminNoteId").value = "";
+  $("adminNoteDateString").value = new Date().toISOString().slice(0, 10);
+  $("adminNoteTitle").value = "";
+  $("adminNoteContent").value = "";
+  $("adminNoteCategory").value = "General";
+  $("adminNoteFormContainer").classList.remove("hidden");
+  $("adminNoteFormContainer").scrollIntoView({ behavior: 'smooth' });
+});
+
+$("adminCancelNoteBtn").addEventListener("click", ()=>{
+  $("adminNoteFormContainer").classList.add("hidden");
+});
+
+function openEditNote(note){
+  $("adminNoteFormHeading").textContent = "Edit Note";
+  $("adminNoteId").value = note.id || "";
+  $("adminNoteDateString").value = note.dateString || "";
+  $("adminNoteTitle").value = note.title || "";
+  $("adminNoteContent").value = note.content || "";
+  $("adminNoteCategory").value = note.category || "General";
+  $("adminNoteFormContainer").classList.remove("hidden");
+  $("adminNoteFormContainer").scrollIntoView({ behavior: 'smooth' });
+}
+
+$("adminNoteForm").addEventListener("submit", async (e)=>{
+  e.preventDefault();
+  const payload = {
+    id: $("adminNoteId").value.trim(),
+    dateString: $("adminNoteDateString").value.trim(),
+    title: $("adminNoteTitle").value.trim(),
+    content: $("adminNoteContent").value.trim(),
+    category: $("adminNoteCategory").value.trim() || "General",
+    author: "Admin"
+  };
+
+  try {
+    const res = await fetch("/quiz/api/admin/save_note", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if(res.ok && data.success){
+      alert("Note saved successfully to both collections!");
+      $("adminNoteFormContainer").classList.add("hidden");
+      loadAdminNotes();
+    } else {
+      alert("Error: " + (data.error || "Failed to save note"));
+    }
+  } catch(err){
+    alert("Network error: " + err.message);
+  }
+});
+
+async function deleteNote(noteId){
+  if(!confirm("Delete this note from both collections?")) return;
+  try {
+    const res = await fetch("/quiz/api/admin/delete_note", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ noteId })
+    });
+    const data = await res.json();
+    if(res.ok && data.success){
+      loadAdminNotes();
+    } else {
+      alert("Error: " + (data.error || "Failed to delete note"));
+    }
+  } catch(err){
+    alert("Network error: " + err.message);
+  }
+}
+
 // Global modal and nav bindings
 $("infoModalBtn").addEventListener("click",()=>{
   $("instructionsModal").classList.remove("hidden");
@@ -2020,6 +2206,89 @@ def admin_login():
 def admin_check():
     is_admin = request.cookies.get("admin_auth") == "true"
     return jsonify({"isAdmin": is_admin})
+
+@app.route("/quiz/api/admin/notes", methods=["GET"])
+def admin_get_notes():
+    try:
+        if request.cookies.get("admin_auth") != "true":
+            return jsonify({"error": "Unauthorized"}), 401
+
+        db = get_firestore()
+        notes = []
+        for doc in db.collection("daily_notes").stream():
+            data = doc.to_dict()
+            notes.append({
+                "id": data.get("id") or doc.id,
+                "dateString": data.get("dateString") or "",
+                "title": data.get("title") or "",
+                "content": data.get("content") or "",
+                "category": data.get("category") or "General",
+                "author": data.get("author") or "Admin"
+            })
+        notes.sort(key=lambda n: n.get("dateString", ""), reverse=True)
+        return jsonify(notes)
+    except Exception as e:
+        print("[Admin Get Notes Error]", e)
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/quiz/api/admin/save_note", methods=["POST"])
+def admin_save_note():
+    try:
+        if request.cookies.get("admin_auth") != "true":
+            return jsonify({"error": "Unauthorized"}), 401
+
+        db = get_firestore()
+        data = request.get_json() or {}
+        note_id = data.get("id")
+        date_string = data.get("dateString")
+        title = data.get("title")
+        content = data.get("content")
+
+        if not date_string or not title or not content:
+            return jsonify({"error": "Missing required fields"}), 400
+
+        if not note_id:
+            note_id = db.collection("daily_notes").document().id
+
+        note_data = {
+            "id": note_id,
+            "dateString": date_string,
+            "title": title,
+            "content": content,
+            "category": data.get("category", "General"),
+            "author": data.get("author", "Admin"),
+            "updatedAt": firestore.SERVER_TIMESTAMP
+        }
+
+        # Write to both collections (matching Android app requirements)
+        db.collection("daily_notes").document(note_id).set(note_data, merge=True)
+        db.collection("notes").document(note_id).set(note_data, merge=True)
+
+        return jsonify({"success": True, "id": note_id})
+    except Exception as e:
+        print("[Admin Save Note Error]", e)
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/quiz/api/admin/delete_note", methods=["POST"])
+def admin_delete_note():
+    try:
+        if request.cookies.get("admin_auth") != "true":
+            return jsonify({"error": "Unauthorized"}), 401
+
+        db = get_firestore()
+        data = request.get_json() or {}
+        note_id = data.get("noteId")
+
+        if not note_id:
+            return jsonify({"error": "Missing noteId"}), 400
+
+        db.collection("daily_notes").document(note_id).delete()
+        db.collection("notes").document(note_id).delete()
+
+        return jsonify({"success": True})
+    except Exception as e:
+        print("[Admin Delete Note Error]", e)
+        return jsonify({"error": str(e)}), 500
 
 @app.route("/quiz/api/admin/save_test", methods=["POST"])
 def admin_save_test():
