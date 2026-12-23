@@ -18,6 +18,11 @@ from firebase_admin import credentials, firestore
 from flask import Flask, Response, jsonify, request, send_file
 from pypdf import PdfReader
 
+try:
+    import fitz  # PyMuPDF
+except Exception:
+    fitz = None
+
 app = Flask(__name__)
 
 # ============================================================
@@ -278,22 +283,40 @@ CHILLU_MAP = {
     "\u0d15\u0d4d\u200d": "\u0d7f",  # ൿ
 }
 
-RA_KARA_FIXES = [
-    (re.compile(r"([\u0d15-\u0d39])\u0d4d\u0d30"), "\u0d4d\u200d\u0d30"),
-]
-
 
 def normalize_malayalam_text(text: str) -> str:
     text = text or ""
+    # Preserve \u200d (ZWJ), \u200c (ZWNJ), and \u0d4d (virama) for conjuncts & sub-letters
     text = text.replace("\u200b", "")
     text = unicodedata.normalize("NFC", text)
     for old, new in CHILLU_MAP.items():
         text = text.replace(old, new)
-    for pattern, suffix in RA_KARA_FIXES:
-        text = pattern.sub(lambda m, s=suffix: m.group(1) + s, text)
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
+
+
+def extract_pdf_pages_best(pdf_bytes: bytes) -> list[str]:
+    pages = []
+    if fitz is not None:
+        try:
+            doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+            for page in doc:
+                txt = normalize_malayalam_text(page.get_text("text") or "")
+                if txt:
+                    pages.append(txt)
+            doc.close()
+            if pages:
+                return pages
+        except Exception as e:
+            print("[PyMuPDF Fallback]", e)
+
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    for page in reader.pages:
+        txt = normalize_malayalam_text(page.extract_text() or "")
+        if txt:
+            pages.append(txt)
+    return pages
 
 
 def build_epub_bytes(title: str, pages: list[str]) -> bytes:
@@ -388,9 +411,7 @@ def pdf_to_epub():
         if not upload or not upload.filename.lower().endswith(".pdf"):
             return "Please upload a valid PDF file.", 400
 
-        reader = PdfReader(io.BytesIO(upload.read()))
-        pages = [normalize_malayalam_text(p.extract_text() or "") for p in reader.pages]
-        pages = [p for p in pages if p]
+        pages = extract_pdf_pages_best(upload.read())
         if not pages:
             return "No extractable text found in this PDF.", 400
 
