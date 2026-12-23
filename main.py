@@ -32,6 +32,15 @@ TELEGRAM_CHANNELS = {
     "DailyCa": "https://t.me/s/DailyCAMalayalam",
 }
 
+QUIZ_COLLECTION_CANDIDATES = (
+    "quiz_tests",
+    "tests",
+    "quizzes",
+    "ca_tests",
+    "mock_tests",
+    "psc_tests",
+)
+
 XML_FOLDER.mkdir(parents=True, exist_ok=True)
 _feed_lock = threading.Lock()
 
@@ -40,6 +49,7 @@ _feed_lock = threading.Lock()
 # ============================================================
 
 _firestore_db = None
+_resolved_quiz_collection = None
 
 
 def get_firestore():
@@ -57,6 +67,90 @@ def get_firestore():
 
     _firestore_db = firestore.client()
     return _firestore_db
+
+
+def _is_monthly_doc(data: dict) -> bool:
+    for key in ("section", "category", "type", "group", "tab", "mode"):
+        val = str(data.get(key) or "").strip().lower()
+        if "monthly" in val:
+            return True
+    return False
+
+
+def _normalize_question_obj(q: dict):
+    if not isinstance(q, dict):
+        return None
+    options = q.get("options") or q.get("choices") or []
+    if not isinstance(options, list) or not options:
+        # Support A/B/C/D maps if present
+        mapped = [q[k] for k in ("A", "B", "C", "D") if k in q]
+        options = mapped
+    if not options:
+        return None
+
+    answer_idx = q.get(
+        "answer_index",
+        q.get("correctIndex", q.get("correct_index", q.get("answer", 0))),
+    )
+    if isinstance(answer_idx, str):
+        stripped = answer_idx.strip().upper()
+        letter_map = {"A": 0, "B": 1, "C": 2, "D": 3}
+        if stripped in letter_map:
+            answer_idx = letter_map[stripped]
+        elif stripped.isdigit():
+            answer_idx = int(stripped)
+    if not isinstance(answer_idx, int) or answer_idx < 0 or answer_idx >= len(options):
+        answer_idx = 0
+
+    return {
+        "question": str(q.get("question") or q.get("text") or q.get("title") or ""),
+        "options": [str(o) for o in options],
+        "answer_index": answer_idx,
+        "explanation": str(q.get("explanation") or q.get("note") or q.get("reason") or ""),
+    }
+
+
+def _normalize_questions(doc_ref, raw_questions):
+    normalized = []
+    for q in raw_questions or []:
+        item = _normalize_question_obj(q)
+        if item:
+            normalized.append(item)
+
+    if normalized:
+        return normalized
+
+    # Fallback: check `questions` subcollection if questions aren't inline
+    try:
+        sub_docs = list(doc_ref.collection("questions").limit(200).stream())
+        for sd in sub_docs:
+            item = _normalize_question_obj(sd.to_dict() or {})
+            if item:
+                normalized.append(item)
+    except Exception:
+        pass
+    return normalized
+
+
+def _resolve_quiz_collection(db):
+    global _resolved_quiz_collection
+    if _resolved_quiz_collection:
+        return _resolved_quiz_collection
+
+    for name in QUIZ_COLLECTION_CANDIDATES:
+        docs = list(db.collection(name).limit(1).stream())
+        if docs:
+            _resolved_quiz_collection = name
+            return name
+
+    for col in db.collections():
+        if col.id.startswith("quiz") or "test" in col.id:
+            docs = list(col.limit(1).stream())
+            if docs:
+                _resolved_quiz_collection = col.id
+                return col.id
+
+    return "quiz_tests"
 
 
 # ============================================================
@@ -269,61 +363,41 @@ def telegram_webhook():
 # QUIZ API (NO GOOGLE AUTH, NO MONTHLY SECTION)
 # ============================================================
 
-def _normalize_questions(raw_questions):
-    normalized = []
-    for q in raw_questions or []:
-        if not isinstance(q, dict):
-            continue
-        options = q.get("options") or q.get("choices") or []
-        if not isinstance(options, list) or not options:
-            continue
-        answer_idx = q.get("answer_index", q.get("correctIndex", q.get("answer", 0)))
-        if isinstance(answer_idx, str) and answer_idx.isdigit():
-            answer_idx = int(answer_idx)
-        if not isinstance(answer_idx, int) or answer_idx < 0 or answer_idx >= len(options):
-            answer_idx = 0
-        normalized.append({
-            "question": str(q.get("question") or q.get("text") or ""),
-            "options": [str(o) for o in options],
-            "answer_index": answer_idx,
-            "explanation": str(q.get("explanation") or q.get("note") or ""),
-        })
-    return normalized
-
-
 @app.route("/api/quiz/tests")
 def api_quiz_tests():
     try:
         db = get_firestore()
-        docs = db.collection("quiz_tests").limit(100).stream()
+        col_name = _resolve_quiz_collection(db)
+        docs = list(db.collection(col_name).limit(100).stream())
         tests = []
         for doc in docs:
             data = doc.to_dict() or {}
-            section = str(data.get("section") or data.get("category") or "").lower()
-            if "monthly" in section:
+            if _is_monthly_doc(data):
                 continue
-            questions = _normalize_questions(data.get("questions"))
+            questions = _normalize_questions(doc.reference, data.get("questions") or data.get("items"))
+            q_count = len(questions) or int(data.get("question_count") or data.get("totalQuestions") or 0)
             tests.append({
                 "id": doc.id,
                 "title": str(data.get("title") or data.get("name") or doc.id),
-                "question_count": len(questions),
-                "duration_sec": int(data.get("duration_sec") or max(60, len(questions) * 45)),
+                "question_count": q_count,
+                "duration_sec": int(data.get("duration_sec") or max(60, q_count * 45)),
             })
-        return jsonify({"tests": tests})
+        return jsonify({"tests": tests, "collection": col_name})
     except Exception as exc:
         print("[Quiz Tests Error]", exc)
-        return jsonify({"tests": [], "error": "Unable to load tests"}), 500
+        return jsonify({"tests": [], "error": str(exc)}), 500
 
 
 @app.route("/api/quiz/test/<path:test_id>")
 def api_quiz_test(test_id: str):
     try:
         db = get_firestore()
-        doc = db.collection("quiz_tests").document(test_id).get()
+        col_name = _resolve_quiz_collection(db)
+        doc = db.collection(col_name).document(test_id).get()
         if not doc.exists:
             return jsonify({"error": "Test not found"}), 404
         data = doc.to_dict() or {}
-        questions = _normalize_questions(data.get("questions"))
+        questions = _normalize_questions(doc.reference, data.get("questions") or data.get("items"))
         return jsonify({
             "id": doc.id,
             "title": str(data.get("title") or data.get("name") or doc.id),
@@ -332,7 +406,7 @@ def api_quiz_test(test_id: str):
         })
     except Exception as exc:
         print("[Quiz Test Error]", exc)
-        return jsonify({"error": "Unable to load test"}), 500
+        return jsonify({"error": str(exc)}), 500
 
 
 # ============================================================
@@ -424,7 +498,7 @@ async function loadTestList() {{
     const data = await res.json();
     const tests = data.tests || [];
     if (!tests.length) {{
-      appEl.innerHTML = "<p class='meta'>No quizzes available right now.</p>";
+      appEl.innerHTML = `<p class='meta'>No quizzes available right now.${{data.error ? " (" + escapeHtml(data.error) + ")" : ""}}</p>`;
       return;
     }}
     appEl.innerHTML = tests.map(t => `
