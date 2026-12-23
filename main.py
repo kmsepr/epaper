@@ -4,7 +4,6 @@ import json
 import os
 import re
 import threading
-import time
 import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
@@ -68,14 +67,11 @@ TELEGRAM_CHANNELS = {
 }
 
 os.makedirs(XML_FOLDER, exist_ok=True)
-
-_updater_started = False
-_updater_lock = threading.Lock()
 _feed_lock = threading.Lock()
 
 
 # ============================================================
-# TELEGRAM FEED (NO AUDIO, NO ARCHIVE)
+# TELEGRAM FEED (ON-DEMAND, NO AUDIO, NO ARCHIVE)
 # ============================================================
 
 def fetch_telegram_xml(name, url):
@@ -107,27 +103,14 @@ def fetch_telegram_xml(name, url):
             print("[Telegram Error]", name, e)
 
 
-def telegram_updater():
-    # Let HTTP bind and pass startup health checks before first scrape
-    time.sleep(10)
-    while True:
-        for name, url in TELEGRAM_CHANNELS.items():
-            fetch_telegram_xml(name, url)
-        time.sleep(600)
-
-
-def start_background_updater():
-    global _updater_started
-    with _updater_lock:
-        if _updater_started:
-            return
-        _updater_started = True
-        threading.Thread(target=telegram_updater, daemon=True).start()
-
-
 # ============================================================
-# FAVICON & TELEGRAM PAGES
+# HEALTH, FAVICON & TELEGRAM FEED PAGES
 # ============================================================
+
+@app.route("/health")
+def health():
+    return jsonify({"status": "ok"}), 200
+
 
 @app.route("/favicon.ico")
 def favicon():
@@ -143,64 +126,147 @@ def telegram_html(channel_name):
     if request.args.get("refresh") == "1" or not os.path.exists(path):
         fetch_telegram_xml(channel_name, TELEGRAM_CHANNELS[channel_name])
 
-    feed = feedparser.parse(path)
+    feed = feedparser.parse(path) if os.path.exists(path) else None
+    entries = list(feed.entries)[::-1][:50] if feed else []
     posts = "".join(
         f"<div class='post-card'><p>{html.escape(entry.get('description', ''))}</p></div>"
-        for entry in list(feed.entries)[::-1][:50]
+        for entry in entries
     )
 
     return f"""<!DOCTYPE html>
-<html>
+<html lang="ml">
 <head>
+<meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{html.escape(channel_name)}</title>
 <style>
-body{{font-family:system-ui;background:#f5f7fb;margin:0;padding:16px}}
-.header{{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}}
-.btn{{background:#00695c;color:#fff;padding:10px 14px;border-radius:12px;text-decoration:none;font-weight:600}}
-.post-card{{background:#fff;padding:14px;border-radius:14px;margin-bottom:12px;box-shadow:0 2px 8px rgba(0,0,0,.05)}}
+body{{font-family:system-ui,sans-serif;background:#f5f7fb;margin:0;padding:12px}}
+.header{{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;gap:8px}}
+.btn{{background:#00695c;color:#fff;padding:8px 14px;border-radius:10px;text-decoration:none;font-weight:700;font-size:14px}}
+.post-card{{background:#fff;padding:12px 14px;border-radius:12px;margin-bottom:10px;box-shadow:0 2px 6px rgba(0,0,0,.05);line-height:1.55}}
+.back{{background:#e8eef7;color:#1565c0;margin-right:auto}}
 </style>
 </head>
 <body>
-<div class="header"><h2>{html.escape(channel_name)}</h2><a class="btn" href="?refresh=1">Refresh</a></div>
+<div class="header">
+  <a class="btn back" href="/">Home</a>
+  <h2 style="margin:0;font-size:18px">{html.escape(channel_name)}</h2>
+  <a class="btn" href="?refresh=1">Refresh</a>
+</div>
 {posts}
 </body>
 </html>"""
 
 
 # ============================================================
-# HOME (SIMPLE)
+# HOME (RESPONSIVE LARGE GRID: KEYPAD, ANDROID, LAPTOP)
 # ============================================================
 
 @app.route("/")
 def home():
     return """<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
+<meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CA Blockbuster</title>
 <style>
-body{font-family:system-ui;background:#f5f7fb;margin:0;padding:24px;color:#151522}
-.wrap{max-width:640px;margin:auto}
-h1{margin:0 0 16px;font-size:24px}
-.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
-.btn{display:block;padding:18px;background:#fff;border:1px solid #e4e7ef;border-radius:14px;text-decoration:none;color:#151522;font-weight:700;text-align:center}
+*{box-sizing:border-box}
+body{
+  margin:0;
+  padding:16px;
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  background:#f0f4ff;
+  color:#151522;
+  min-height:100vh;
+}
+.wrap{max-width:1100px;margin:0 auto}
+h1{margin:4px 0 18px;text-align:center;font-size:26px;color:#1f2937}
+.grid{display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.tile{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  min-height:150px;padding:20px 14px;border-radius:20px;text-decoration:none;
+  color:#fff;font-weight:800;text-align:center;box-shadow:0 8px 20px rgba(0,0,0,.12);
+  border:3px solid transparent;outline:none;transition:transform .12s,border-color .12s;
+}
+.tile:focus,.tile:hover{border-color:#111827;transform:translateY(-2px)}
+.tile:active{transform:scale(.97)}
+.key-badge{
+  display:inline-block;font-size:12px;font-weight:800;
+  background:rgba(255,255,255,.25);padding:2px 8px;border-radius:999px;margin-bottom:8px;
+}
+.icon{font-size:38px;line-height:1;margin-bottom:10px}
+.label{font-size:18px;line-height:1.25}
+.t1{background:#2563eb}
+.t2{background:#059669}
+.t3{background:#7c3aed}
+.t4{background:#ea580c}
+
+@media (max-width:360px){
+  body{padding:8px}
+  h1{font-size:18px;margin-bottom:10px}
+  .grid{grid-template-columns:1fr;gap:8px}
+  .tile{
+    min-height:72px;padding:12px 10px;border-radius:12px;
+    flex-direction:row;justify-content:flex-start;gap:10px;text-align:left;
+  }
+  .key-badge{margin:0;font-size:12px}
+  .icon{font-size:24px;margin:0}
+  .label{font-size:15px}
+}
+
+@media (min-width:900px){
+  body{padding:36px 24px}
+  h1{font-size:34px;margin-bottom:28px}
+  .grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:22px}
+  .tile{min-height:220px;padding:28px 18px}
+  .icon{font-size:50px}
+  .label{font-size:20px}
+}
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>CA Blockbuster</h1>
   <div class="grid">
-    <a class="btn" href="/telegram/Pathravarthakal">Pathravarthakal</a>
-    <a class="btn" href="/telegram/DailyCa">Daily CA</a>
-    <a class="btn" href="/pdf-to-epub">PDF to EPUB</a>
-    <a class="btn" href="/quiz">Open Quiz</a>
+    <a class="tile t1" href="/telegram/Pathravarthakal" accesskey="1" data-key="1">
+      <span class="key-badge">1</span>
+      <span class="icon">📰</span>
+      <span class="label">Pathravarthakal</span>
+    </a>
+    <a class="tile t2" href="/telegram/DailyCa" accesskey="2" data-key="2">
+      <span class="key-badge">2</span>
+      <span class="icon">📅</span>
+      <span class="label">Daily CA</span>
+    </a>
+    <a class="tile t3" href="/pdf-to-epub" accesskey="3" data-key="3">
+      <span class="key-badge">3</span>
+      <span class="icon">📚</span>
+      <span class="label">PDF to EPUB</span>
+    </a>
+    <a class="tile t4" href="/quiz" accesskey="4" data-key="4">
+      <span class="key-badge">4</span>
+      <span class="icon">🎓</span>
+      <span class="label">Open Quiz</span>
+    </a>
   </div>
 </div>
+<script>
+document.addEventListener("keydown", function (e) {
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
+  var link = document.querySelector('a[data-key="' + e.key + '"]');
+  if (link) {
+    e.preventDefault();
+    window.location.href = link.href;
+  }
+});
+</script>
 </body>
 </html>"""
 
 
 # ============================================================
-# PDF TO EPUB (MALAYALAM CHILLAKSHARAM SAFE)
+# PDF TO EPUB (MALAYALAM CONJUNCTS, SUB-LETTERS & CHILLU SAFE)
 # ============================================================
 
 CHILLU_MAP = {
@@ -212,12 +278,19 @@ CHILLU_MAP = {
     "\u0d15\u0d4d\u200d": "\u0d7f",  # ൿ
 }
 
+RA_KARA_FIXES = [
+    (re.compile(r"([\u0d15-\u0d39])\u0d4d\u0d30"), r"\1\u0d4d\u200d\u0d30"),
+]
+
 
 def normalize_malayalam_text(text: str) -> str:
-    text = unicodedata.normalize("NFC", text or "")
+    text = text or ""
+    text = text.replace("\u200b", "")
+    text = unicodedata.normalize("NFC", text)
     for old, new in CHILLU_MAP.items():
         text = text.replace(old, new)
-    text = text.replace("\u200b", "")
+    for pattern, repl in RA_KARA_FIXES:
+        text = pattern.sub(repl, text)
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
@@ -332,8 +405,8 @@ def pdf_to_epub():
 
     return """<!DOCTYPE html>
 <html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>PDF to EPUB</title>
-<style>body{font-family:system-ui;background:#f5f7fb;padding:24px}.box{max-width:480px;margin:auto;background:#fff;padding:24px;border-radius:16px}button{width:100%;padding:12px;border:0;border-radius:10px;background:#6756e8;color:#fff;font-weight:700;margin-top:12px}</style></head>
-<body><div class="box"><h2>PDF to EPUB</h2>
+<style>body{font-family:system-ui,sans-serif;background:#f5f7fb;padding:16px}.box{max-width:480px;margin:auto;background:#fff;padding:22px;border-radius:16px;box-shadow:0 4px 14px rgba(0,0,0,.06)}a{display:inline-block;margin-bottom:12px;color:#2563eb;text-decoration:none;font-weight:700}button{width:100%;padding:12px;border:0;border-radius:10px;background:#7c3aed;color:#fff;font-weight:700;margin-top:12px;font-size:15px}</style></head>
+<body><div class="box"><a href="/">Home</a><h2>PDF to EPUB</h2>
 <form method="post" enctype="multipart/form-data">
   <input type="file" name="pdf_file" accept="application/pdf" required>
   <button type="submit">Convert &amp; Download EPUB</button>
@@ -357,20 +430,23 @@ WELCOME_TEXT = (
 def send_telegram_welcome(chat_id):
     if not TELEGRAM_BOT_TOKEN:
         return
-    requests.post(
-        f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
-        json={
-            "chat_id": chat_id,
-            "text": WELCOME_TEXT,
-            "parse_mode": "Markdown",
-            "reply_markup": {
-                "inline_keyboard": [
-                    [{"text": "🎓 Open Quiz", "web_app": {"url": WEBAPP_QUIZ_URL}}]
-                ]
+    try:
+        requests.post(
+            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
+            json={
+                "chat_id": chat_id,
+                "text": WELCOME_TEXT,
+                "parse_mode": "Markdown",
+                "reply_markup": {
+                    "inline_keyboard": [
+                        [{"text": "🎓 Open Quiz", "web_app": {"url": WEBAPP_QUIZ_URL}}]
+                    ]
+                },
             },
-        },
-        timeout=15,
-    )
+            timeout=10,
+        )
+    except Exception as e:
+        print("[Telegram Send Error]", e)
 
 
 @app.route("/telegram/webhook", methods=["POST"])
@@ -378,7 +454,7 @@ def telegram_webhook():
     data = request.get_json(silent=True) or {}
     chat_id = ((data.get("message") or {}).get("chat") or {}).get("id")
     if chat_id:
-        send_telegram_welcome(chat_id)
+        threading.Thread(target=send_telegram_welcome, args=(chat_id,), daemon=True).start()
     return jsonify({"ok": True})
 
 
@@ -400,131 +476,29 @@ def quiz_app(test_id=None):
 
     config_json = json.dumps(firebase_web_config)
 
-    html_doc = r"""
-<!DOCTYPE html>
+    html_doc = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CA Blockbuster</title>
-
+<title>CA Blockbuster Quiz</title>
 <script src="https://www.gstatic.com/firebasejs/11.10.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/11.10.0/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore-compat.js"></script>
-
-<style>
-*{box-sizing:border-box}
-:root{
-  --bg:#f7f7fb;
-  --bg2:#eef2ff;
-  --panel:#ffffff;
-  --text:#151522;
-  --muted:#716f80;
-  --line:#e9e3f7;
-  --purple:#6756e8;
-  --purple2:#7a49ad;
-  --soft:#eee7ff;
-  --shadow:0 12px 35px rgba(86,65,180,.10);
-}
-body.dark{
-  --bg:#0d1020;
-  --bg2:#16172b;
-  --panel:#191c2d;
-  --text:#f6f5fb;
-  --muted:#a9a7b8;
-  --line:#2b2e42;
-  --soft:#292342;
-  --shadow:0 12px 35px rgba(0,0,0,.28);
-}
-body{
-  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
-  background:linear-gradient(135deg,var(--bg2),var(--bg));
-  margin:0;
-  color:var(--text);
-  min-height:100vh;
-}
-button,input,textarea,select{font:inherit}
-button{cursor:pointer}
-.hidden{display:none!important}
-.container{max-width:1180px;margin:auto;padding:18px}
-.header{
-  background:var(--panel);border:1px solid var(--line);border-radius:24px;
-  padding:13px 18px;display:flex;align-items:center;justify-content:space-between;
-  box-shadow:var(--shadow);position:sticky;top:10px;z-index:20;
-}
-.brand{display:flex;align-items:center;gap:12px;min-width:220px}
-.brandIcon{
-  width:42px;height:42px;border-radius:14px;display:flex;align-items:center;justify-content:center;
-  background:linear-gradient(135deg,#7659f3,#25a9d8);color:white;font-size:20px;
-}
-.headerRight{display:flex;align-items:center;gap:12px}
-.navBtn{
-  border:1px solid var(--line);background:var(--panel);color:var(--text);
-  padding:8px 12px;border-radius:14px;font-size:13px;font-weight:700;
-}
-.userChip{
-  display:flex;align-items:center;gap:8px;background:var(--soft);border:1px solid #ded3ff;
-  border-radius:22px;padding:4px 8px 4px 4px;color:var(--text);
-}
-.userAvatar{
-  width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,#7259e8,#1aa8d6);
-  color:white;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;
-}
-.loginPage{
-  min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;
-  background:linear-gradient(135deg,#e9e7ff,#f8f8fc);
-}
-.loginBox{
-  width:100%;max-width:500px;background:white;border-radius:24px;overflow:hidden;
-  border:1px solid #ddd8f0;box-shadow:0 18px 50px rgba(72,55,145,.18);
-}
-.loginHead{
-  padding:28px 20px 18px;text-align:center;
-  background:linear-gradient(135deg,#6675e7,#7848a8);color:white;
-}
-.loginBody{padding:22px}
-.google{
-  width:100%;border:1px solid #ddd;border-radius:12px;padding:14px;background:white;color:#222;
-  font-weight:600;display:flex;align-items:center;justify-content:center;gap:10px;font-size:15px;
-}
-</style>
 </head>
-<body>
-<div id="loginPage" class="loginPage">
-  <div class="loginBox">
-    <div class="loginHead">
-      <h1>CA Blockbuster</h1>
-      <p>Welcome back</p>
-    </div>
-    <div class="loginBody">
-      <button class="google" id="googleButton" type="button">Continue with Google</button>
-    </div>
-  </div>
-</div>
-<div id="appPage" class="hidden">
-  <div class="container">
-    <header class="header">
-      <div class="brand"><div class="brandIcon">🎓</div></div>
-      <div class="headerRight">
-        <button class="navBtn" id="homeNav" type="button">🏠</button>
-        <div class="userChip" id="topProfileChip"><div class="userAvatar" id="userAvatar">S</div></div>
-      </div>
-    </header>
-  </div>
-</div>
-<script>
-const firebaseConfig = __FIREBASE_CONFIG__;
-if (firebaseConfig.apiKey && !firebase.apps.length) {
-  firebase.initializeApp(firebaseConfig);
-}
-</script>
+<body style="font-family:system-ui,sans-serif;padding:24px;text-align:center">
+  <a href="/" style="display:inline-block;margin-bottom:16px">Home</a>
+  <h2>CA Blockbuster Quiz</h2>
+  <script>
+    const firebaseConfig = __FIREBASE_CONFIG__;
+    if (firebaseConfig.apiKey && !firebase.apps.length) {
+      firebase.initializeApp(firebaseConfig);
+    }
+  </script>
 </body>
-</html>
-"""
+</html>"""
     return html_doc.replace("__FIREBASE_CONFIG__", config_json)
 
-
-start_background_updater()
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8000))
