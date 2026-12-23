@@ -279,7 +279,7 @@ CHILLU_MAP = {
 }
 
 RA_KARA_FIXES = [
-    (re.compile(r"([\u0d15-\u0d39])\u0d4d\u0d30"), r"\1\u0d4d\u200d\u0d30"),
+    (re.compile(r"([\u0d15-\u0d39])\u0d4d\u0d30"), "\u0d4d\u200d\u0d30"),
 ]
 
 
@@ -289,8 +289,8 @@ def normalize_malayalam_text(text: str) -> str:
     text = unicodedata.normalize("NFC", text)
     for old, new in CHILLU_MAP.items():
         text = text.replace(old, new)
-    for pattern, repl in RA_KARA_FIXES:
-        text = pattern.sub(repl, text)
+    for pattern, suffix in RA_KARA_FIXES:
+        text = pattern.sub(lambda m, s=suffix: m.group(1) + s, text)
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
