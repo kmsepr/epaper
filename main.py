@@ -21,7 +21,7 @@ app = Flask(__name__)
 # ============================================================
 
 XML_FOLDER = Path(os.environ.get("XML_FOLDER", "telegram_xml"))
-CACHE_TTL_SEC = int(os.environ.get("QUIZ_CACHE_TTL_SEC", "120"))
+CACHE_TTL_SEC = int(os.environ.get("QUIZ_CACHE_TTL_SEC", "300"))
 
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
@@ -117,16 +117,27 @@ def _extract_options(q: dict) -> list[str]:
         if isinstance(val, list) and val:
             return [str(o) for o in val]
         if isinstance(val, dict) and val:
-            ordered = [val[key] for key in ("A", "B", "C", "D", "a", "b", "c", "d", "0", "1", "2", "3") if key in val]
+            ordered = [
+                val[key]
+                for key in ("A", "B", "C", "D", "a", "b", "c", "d", "0", "1", "2", "3")
+                if key in val
+            ]
             if ordered:
                 return [str(o) for o in ordered]
-    mapped = [q[k] for k in ("A", "B", "C", "D", "optionA", "optionB", "optionC", "optionD") if k in q]
+    mapped = [
+        q[k]
+        for k in ("A", "B", "C", "D", "optionA", "optionB", "optionC", "optionD")
+        if k in q
+    ]
     return [str(o) for o in mapped]
 
 
 def _extract_answer_index(q: dict, opt_count: int) -> int:
     raw = None
-    for k in ("answer_index", "correctIndex", "correct_index", "correct", "answer", "ans", "key"):
+    for k in (
+        "answer_index", "correctIndex", "correct_index",
+        "correct", "answer", "ans", "key",
+    ):
         if k in q and q[k] is not None:
             raw = q[k]
             break
@@ -135,17 +146,15 @@ def _extract_answer_index(q: dict, opt_count: int) -> int:
         idx = raw - 1 if raw > opt_count - 1 and raw >= 1 else raw
     elif isinstance(raw, str):
         s = raw.strip()
-        letter_map = {"A": 0, "B": 1, "C": 2, "D": 3, "E": 4, "1": 0, "2": 1, "3": 2, "4": 3, "5": 4}
-        if s.upper() in letter_map:
-            idx = letter_map[s.upper()]
-        else:
-            idx = 0
+        letter_map = {
+            "A": 0, "B": 1, "C": 2, "D": 3, "E": 4,
+            "1": 0, "2": 1, "3": 2, "4": 3, "5": 4,
+        }
+        idx = letter_map.get(s.upper(), 0)
     else:
         idx = 0
 
-    if idx < 0 or idx >= opt_count:
-        return 0
-    return idx
+    return 0 if idx < 0 or idx >= opt_count else idx
 
 
 def _normalize_question_obj(q: dict):
@@ -195,25 +204,17 @@ def _resolve_quiz_collection(db):
     if _resolved_quiz_collection:
         return _resolved_quiz_collection
 
+    env_col = os.environ.get("FIRESTORE_QUIZ_COLLECTION", "").strip()
+    if env_col:
+        _resolved_quiz_collection = env_col
+        return env_col
+
     for name in QUIZ_COLLECTION_CANDIDATES:
         if list(db.collection(name).limit(1).stream()):
             _resolved_quiz_collection = name
             return name
 
-    for col in db.collections():
-        if col.id.startswith("quiz") or "test" in col.id:
-            if list(col.limit(1).stream()):
-                _resolved_quiz_collection = col.id
-                return col.id
-
     return "quiz_tests"
-
-
-def _clear_quiz_cache():
-    with _cache_lock:
-        _tests_cache["expires"] = 0.0
-        _tests_cache["payload"] = None
-        _test_detail_cache.clear()
 
 
 # ============================================================
@@ -423,16 +424,15 @@ def telegram_webhook():
 
 
 # ============================================================
-# QUIZ API (CACHED, NO GOOGLE AUTH, NO MONTHLY SECTION)
+# QUIZ API (CACHED NON-EMPTY, NO GOOGLE AUTH, NO MONTHLY)
 # ============================================================
 
 @app.route("/api/quiz/tests")
 def api_quiz_tests():
-    include_empty = request.args.get("include_empty") == "1"
     force_refresh = request.args.get("refresh") == "1"
     now = time.monotonic()
 
-    if not force_refresh and not include_empty:
+    if not force_refresh:
         with _cache_lock:
             if _tests_cache["payload"] is not None and now < _tests_cache["expires"]:
                 return jsonify(_tests_cache["payload"])
@@ -447,10 +447,16 @@ def api_quiz_tests():
             if _is_monthly_doc(data):
                 continue
             raw_q = data.get("questions") or data.get("items") or data.get("mcqs") or []
-            questions = _normalize_questions(doc.reference, raw_q, check_subcollection=False)
-            q_count = len(questions) or int(data.get("question_count") or data.get("totalQuestions") or 0)
-            if q_count == 0 and not include_empty:
-                continue
+            q_count = (
+                len(raw_q)
+                if isinstance(raw_q, list) and raw_q
+                else int(
+                    data.get("question_count")
+                    or data.get("totalQuestions")
+                    or data.get("questions_count")
+                    or 0
+                )
+            )
             title = str(data.get("title") or data.get("name") or doc.id)
             tests.append({
                 "id": doc.id,
@@ -464,7 +470,7 @@ def api_quiz_tests():
             t.pop("_sort", None)
 
         payload = {"tests": tests, "collection": col_name}
-        if not include_empty:
+        if tests:
             with _cache_lock:
                 _tests_cache["payload"] = payload
                 _tests_cache["expires"] = now + CACHE_TTL_SEC
@@ -500,8 +506,12 @@ def api_quiz_test(test_id: str):
             "duration_sec": int(data.get("duration_sec") or max(60, len(questions) * 45)),
             "questions": questions,
         }
-        with _cache_lock:
-            _test_detail_cache[test_id] = {"payload": payload, "expires": now + CACHE_TTL_SEC}
+        if questions:
+            with _cache_lock:
+                _test_detail_cache[test_id] = {
+                    "payload": payload,
+                    "expires": now + CACHE_TTL_SEC,
+                }
         return jsonify(payload)
     except Exception as exc:
         print("[Quiz Test Error]", exc)
@@ -663,17 +673,21 @@ async function loadTestList(refresh = false) {{
     const res = await fetch("/api/quiz/tests" + (refresh ? "?refresh=1" : ""));
     const data = await res.json();
     allTests = data.tests || [];
-    renderTestList("");
+    renderTestList("", data.error || "", data.collection || "");
   }} catch (e) {{
     appEl.innerHTML = "<p class='muted'>Unable to load quizzes right now.</p>";
   }}
 }}
 
-function renderTestList(query) {{
+function renderTestList(query, errorMsg = "", colName = "") {{
   const q = (query || "").trim().toLowerCase();
   const filtered = q ? allTests.filter(t => t.title.toLowerCase().includes(q)) : allTests;
   const totalQ = allTests.reduce((acc, t) => acc + (t.question_count || 0), 0);
   const appEl = document.getElementById("app");
+
+  const emptyNote = errorMsg
+    ? `<p class='muted'>Error: ${{escapeHtml(errorMsg)}}</p>`
+    : `<p class='muted'>No matching quiz sets${{colName ? " in " + escapeHtml(colName) : ""}}.</p>`;
 
   const cards = filtered.length ? filtered.map(t => `
     <div class="test-card">
@@ -683,7 +697,7 @@ function renderTestList(query) {{
       </div>
       <button class="btn btn-primary" onclick="openTest('${{encodeURIComponent(t.id)}}')">Start</button>
     </div>
-  `).join("") : "<p class='muted'>No matching quiz sets.</p>";
+  `).join("") : emptyNote;
 
   appEl.innerHTML = `
     <div class="stats-strip">
@@ -698,7 +712,7 @@ function renderTestList(query) {{
   `;
 
   const input = document.getElementById("searchInput");
-  input.addEventListener("input", () => renderTestList(input.value));
+  input.addEventListener("input", () => renderTestList(input.value, errorMsg, colName));
 }}
 
 async function openTest(encodedId) {{
