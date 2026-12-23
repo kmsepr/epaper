@@ -3,5 +3,6 @@ requests
 brotli
 beautifulsoup4
 feedparser
-gTTS
 firebase-admin
+pypdf
+gunicorn
