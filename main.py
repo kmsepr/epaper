@@ -25,6 +25,45 @@ except Exception:
 app = Flask(__name__)
 
 # ============================================================
+# CONFIG
+# ============================================================
+
+MAX_PDF_MB = int(os.environ.get("MAX_PDF_MB", "35"))
+app.config["MAX_CONTENT_LENGTH"] = MAX_PDF_MB * 1024 * 1024
+
+XML_FOLDER = Path(os.environ.get("XML_FOLDER", "telegram_xml"))
+EPUB_FONT_PATH = Path("static/fonts/NotoSansMalayalam-Regular.ttf")
+
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
+WEBAPP_QUIZ_URL = os.environ.get(
+    "WEBAPP_QUIZ_URL",
+    "https://zippy-gretta-pscjunction-b779efe8.koyeb.app/quiz",
+)
+
+TELEGRAM_CHANNELS = {
+    "Pathravarthakal": "https://t.me/s/Pathravarthakal",
+    "DailyCa": "https://t.me/s/DailyCAMalayalam",
+}
+
+XML_FOLDER.mkdir(parents=True, exist_ok=True)
+_feed_lock = threading.Lock()
+
+DISCOURSE_RE = re.compile(
+    r"\b(First|Second|Third|Fourth|Fifth|Sixth|Seventh|Eighth|Ninth|Tenth|"
+    r"Eleventh|Twelfth|Thirteenth|Fourteenth|Fifteenth|Sixteenth|Seventeenth|"
+    r"Eighteenth|Nineteenth|Twentieth|Twenty-first|Twenty-second|Twenty-third|"
+    r"Twenty-fourth|Twenty-fifth|Twenty-sixth|Twenty-seventh|Twenty-eighth|"
+    r"Twenty-ninth|Thirtieth|Thirty-first|Thirty-second|Thirty-third|Thirty-fourth|"
+    r"Thirty-fifth|Thirty-sixth|Thirty-seventh|Thirty-eighth|Thirty-ninth|Fortieth|"
+    r"Forty-first|Forty-second|Forty-third|Forty-fourth|Forty-fifth|Forty-sixth|"
+    r"Forty-seventh|Forty-eighth|Forty-ninth|Fiftieth|Fifty-first|Fifty-second|"
+    r"Fifty-third|Fifty-fourth|Fifty-fifth|Fifty-sixth|Fifty-seventh|Fifty-eighth|"
+    r"Fifty-ninth|Sixtieth|Sixty-first|Sixty-second)\s+Discourse\b",
+    re.IGNORECASE,
+)
+
+# ============================================================
 # FIRESTORE
 # ============================================================
 
@@ -40,11 +79,7 @@ def get_firestore():
     if not firebase_json:
         raise RuntimeError("FIREBASE_SERVICE_ACCOUNT_JSON is not configured")
 
-    try:
-        service_account_info = json.loads(firebase_json)
-    except json.JSONDecodeError as e:
-        raise RuntimeError("FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON") from e
-
+    service_account_info = json.loads(firebase_json)
     if not firebase_admin._apps:
         firebase_admin.initialize_app(credentials.Certificate(service_account_info))
 
@@ -53,37 +88,20 @@ def get_firestore():
 
 
 # ============================================================
-# CONFIG
+# TELEGRAM FEED (ON-DEMAND, STALE-SAFE)
 # ============================================================
 
-XML_FOLDER = "telegram_xml"
-EPUB_FONT_PATH = Path("static/fonts/NotoSansMalayalam-Regular.ttf")
-
-TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-WEBAPP_QUIZ_URL = os.environ.get(
-    "WEBAPP_QUIZ_URL",
-    "https://zippy-gretta-pscjunction-b779efe8.koyeb.app/quiz",
-)
-
-TELEGRAM_CHANNELS = {
-    "Pathravarthakal": "https://t.me/s/Pathravarthakal",
-    "DailyCa": "https://t.me/s/DailyCAMalayalam",
-}
-
-os.makedirs(XML_FOLDER, exist_ok=True)
-_feed_lock = threading.Lock()
-
-
-# ============================================================
-# TELEGRAM FEED (ON-DEMAND, NO AUDIO, NO ARCHIVE)
-# ============================================================
-
-def fetch_telegram_xml(name, url):
+def fetch_telegram_xml(name: str, url: str) -> bool:
     with _feed_lock:
         try:
-            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-            r.raise_for_status()
-            soup = BeautifulSoup(r.text, "html.parser")
+            resp = requests.get(
+                url,
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            soup = BeautifulSoup(resp.text, "html.parser")
+
             rss_root = ET.Element("rss", version="2.0")
             channel = ET.SubElement(rss_root, "channel")
             ET.SubElement(channel, "title").text = f"{name} Telegram Feed"
@@ -100,15 +118,18 @@ def fetch_telegram_xml(name, url):
                 ET.SubElement(item, "link").text = link
                 ET.SubElement(item, "description").text = clean_text
 
-            xml_path = os.path.join(XML_FOLDER, f"{name}.xml")
-            ET.ElementTree(rss_root).write(xml_path, encoding="utf-8", xml_declaration=True)
-            print("[Feed Updated]", name)
-        except Exception as e:
-            print("[Telegram Error]", name, e)
+            xml_path = XML_FOLDER / f"{name}.xml"
+            tmp_path = XML_FOLDER / f".{name}.xml.tmp"
+            ET.ElementTree(rss_root).write(tmp_path, encoding="utf-8", xml_declaration=True)
+            tmp_path.replace(xml_path)
+            return True
+        except Exception as exc:
+            print("[Telegram Error]", name, exc)
+            return False
 
 
 # ============================================================
-# HEALTH, FAVICON & TELEGRAM FEED PAGES
+# HEALTH, FAVICON & FEED ROUTES
 # ============================================================
 
 @app.route("/health")
@@ -121,21 +142,29 @@ def favicon():
     return Response(status=204)
 
 
+@app.errorhandler(413)
+def payload_too_large(_err):
+    return f"PDF exceeds the {MAX_PDF_MB} MB upload limit.", 413
+
+
 @app.route("/telegram/<channel_name>")
-def telegram_html(channel_name):
+def telegram_html(channel_name: str):
     if channel_name not in TELEGRAM_CHANNELS:
         return "Invalid channel", 404
 
-    path = os.path.join(XML_FOLDER, f"{channel_name}.xml")
-    if request.args.get("refresh") == "1" or not os.path.exists(path):
+    xml_path = XML_FOLDER / f"{channel_name}.xml"
+    if request.args.get("refresh") == "1" or not xml_path.exists():
         fetch_telegram_xml(channel_name, TELEGRAM_CHANNELS[channel_name])
 
-    feed = feedparser.parse(path) if os.path.exists(path) else None
-    entries = list(feed.entries)[::-1][:50] if feed else []
+    entries = []
+    if xml_path.exists():
+        feed = feedparser.parse(str(xml_path))
+        entries = list(feed.entries)[::-1][:50]
+
     posts = "".join(
         f"<div class='post-card'><p>{html.escape(entry.get('description', ''))}</p></div>"
         for entry in entries
-    )
+    ) or "<div class='post-card'><p>No posts cached yet. Tap Refresh.</p></div>"
 
     return f"""<!DOCTYPE html>
 <html lang="ml">
@@ -147,7 +176,7 @@ def telegram_html(channel_name):
 body{{font-family:system-ui,sans-serif;background:#f5f7fb;margin:0;padding:12px}}
 .header{{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;gap:8px}}
 .btn{{background:#00695c;color:#fff;padding:8px 14px;border-radius:10px;text-decoration:none;font-weight:700;font-size:14px}}
-.post-card{{background:#fff;padding:12px 14px;border-radius:12px;margin-bottom:10px;box-shadow:0 2px 6px rgba(0,0,0,.05);line-height:1.55}}
+.post-card{{background:#fff;padding:12px 14px;border-radius:12px;margin-bottom:10px;box-shadow:0 2px 6px rgba(0,0,0,.05);line-height:1.6}}
 .back{{background:#e8eef7;color:#1565c0;margin-right:auto}}
 </style>
 </head>
@@ -163,7 +192,7 @@ body{{font-family:system-ui,sans-serif;background:#f5f7fb;margin:0;padding:12px}
 
 
 # ============================================================
-# HOME (RESPONSIVE LARGE GRID: KEYPAD, ANDROID, LAPTOP)
+# HOME (KEYPAD, ANDROID & LAPTOP GRID)
 # ============================================================
 
 @app.route("/")
@@ -176,42 +205,24 @@ def home():
 <title>CA Blockbuster</title>
 <style>
 *{box-sizing:border-box}
-body{
-  margin:0;padding:16px;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-  background:#f0f4ff;color:#151522;min-height:100vh;
-}
+body{margin:0;padding:16px;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f0f4ff;color:#151522;min-height:100vh}
 .wrap{max-width:1100px;margin:0 auto}
 h1{margin:4px 0 18px;text-align:center;font-size:26px;color:#1f2937}
 .grid{display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr))}
-.tile{
-  display:flex;flex-direction:column;align-items:center;justify-content:center;
-  min-height:150px;padding:20px 14px;border-radius:20px;text-decoration:none;
-  color:#fff;font-weight:800;text-align:center;box-shadow:0 8px 20px rgba(0,0,0,.12);
-  border:3px solid transparent;outline:none;transition:transform .12s,border-color .12s;
-}
-.tile:focus,.tile:hover{border-color:#111827;transform:translateY(-2px)}
-.tile:active{transform:scale(.97)}
-.key-badge{
-  display:inline-block;font-size:12px;font-weight:800;
-  background:rgba(255,255,255,.25);padding:2px 8px;border-radius:999px;margin-bottom:8px;
-}
+.tile{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:150px;padding:20px 14px;border-radius:20px;text-decoration:none;color:#fff;font-weight:800;text-align:center;box-shadow:0 8px 20px rgba(0,0,0,.12);border:3px solid transparent;outline:none}
+.tile:focus,.tile:hover{border-color:#111827}
+.key-badge{display:inline-block;font-size:12px;font-weight:800;background:rgba(255,255,255,.25);padding:2px 8px;border-radius:999px;margin-bottom:8px}
 .icon{font-size:38px;line-height:1;margin-bottom:10px}
 .label{font-size:18px;line-height:1.25}
 .t1{background:#2563eb}.t2{background:#059669}.t3{background:#7c3aed}.t4{background:#ea580c}
-
 @media (max-width:360px){
   body{padding:8px}
-  h1{font-size:18px;margin-bottom:10px}
   .grid{grid-template-columns:1fr;gap:8px}
-  .tile{
-    min-height:72px;padding:12px 10px;border-radius:12px;
-    flex-direction:row;justify-content:flex-start;gap:10px;text-align:left;
-  }
-  .key-badge{margin:0;font-size:12px}.icon{font-size:24px;margin:0}.label{font-size:15px}
+  .tile{min-height:72px;padding:12px 10px;border-radius:12px;flex-direction:row;justify-content:flex-start;gap:10px;text-align:left}
+  .key-badge,.icon{margin:0}.icon{font-size:24px}.label{font-size:15px}
 }
 @media (min-width:900px){
   body{padding:36px 24px}
-  h1{font-size:34px;margin-bottom:28px}
   .grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:22px}
   .tile{min-height:220px;padding:28px 18px}.icon{font-size:50px}.label{font-size:20px}
 }
@@ -221,18 +232,10 @@ h1{margin:4px 0 18px;text-align:center;font-size:26px;color:#1f2937}
 <div class="wrap">
   <h1>CA Blockbuster</h1>
   <div class="grid">
-    <a class="tile t1" href="/telegram/Pathravarthakal" accesskey="1" data-key="1">
-      <span class="key-badge">1</span><span class="icon">📰</span><span class="label">Pathravarthakal</span>
-    </a>
-    <a class="tile t2" href="/telegram/DailyCa" accesskey="2" data-key="2">
-      <span class="key-badge">2</span><span class="icon">📅</span><span class="label">Daily CA</span>
-    </a>
-    <a class="tile t3" href="/pdf-to-epub" accesskey="3" data-key="3">
-      <span class="key-badge">3</span><span class="icon">📚</span><span class="label">PDF to EPUB</span>
-    </a>
-    <a class="tile t4" href="/quiz" accesskey="4" data-key="4">
-      <span class="key-badge">4</span><span class="icon">🎓</span><span class="label">Open Quiz</span>
-    </a>
+    <a class="tile t1" href="/telegram/Pathravarthakal" accesskey="1" data-key="1"><span class="key-badge">1</span><span class="icon">📰</span><span class="label">Pathravarthakal</span></a>
+    <a class="tile t2" href="/telegram/DailyCa" accesskey="2" data-key="2"><span class="key-badge">2</span><span class="icon">📅</span><span class="label">Daily CA</span></a>
+    <a class="tile t3" href="/pdf-to-epub" accesskey="3" data-key="3"><span class="key-badge">3</span><span class="icon">📚</span><span class="label">PDF to EPUB</span></a>
+    <a class="tile t4" href="/quiz" accesskey="4" data-key="4"><span class="key-badge">4</span><span class="icon">🎓</span><span class="label">Open Quiz</span></a>
   </div>
 </div>
 <script>
@@ -247,50 +250,83 @@ document.addEventListener("keydown", function (e) {
 
 
 # ============================================================
-# PDF TO EPUB (SAFE SHAPING, NO NFC VOWEL DRIFT)
+# PDF TO EPUB (CHAPTER-AWARE, SAFE SHAPING)
 # ============================================================
 
-def clean_extracted_text(text: str) -> str:
-    text = text or ""
-    text = text.replace("\u200b", "").replace("\ufeff", "")
+def clean_page_text(text: str) -> str:
+    text = (text or "").replace("\u200b", "").replace("\ufeff", "")
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
 
 
-def extract_pdf_pages_best(pdf_bytes: bytes) -> list[str]:
+def extract_pdf_pages(pdf_bytes: bytes) -> list[str]:
     pages = []
     if fitz is not None:
         try:
             doc = fitz.open(stream=pdf_bytes, filetype="pdf")
             for page in doc:
-                txt = clean_extracted_text(page.get_text("text") or "")
+                txt = clean_page_text(page.get_text("text") or "")
                 if txt:
                     pages.append(txt)
             doc.close()
             if pages:
                 return pages
-        except Exception as e:
-            print("[PyMuPDF Fallback]", e)
+        except Exception as exc:
+            print("[PyMuPDF Fallback]", exc)
 
     reader = PdfReader(io.BytesIO(pdf_bytes))
     for page in reader.pages:
-        txt = clean_extracted_text(page.extract_text() or "")
+        txt = clean_page_text(page.extract_text() or "")
         if txt:
             pages.append(txt)
     return pages
 
 
-def build_epub_bytes(title: str, pages: list[str]) -> bytes:
+def group_into_chapters(pages: list[str]) -> list[tuple[str, str]]:
+    chapters = []
+    current_title = "Front Matter"
+    current_pages = []
+
+    for idx, text in enumerate(pages, start=1):
+        match = DISCOURSE_RE.search(text)
+        if match and current_pages:
+            chapters.append((current_title, "\n\n".join(current_pages)))
+            current_title = match.group(0)
+            current_pages = [text]
+        else:
+            if not chapters and not current_pages and idx == 1:
+                current_title = "Front Matter"
+            current_pages.append(text)
+
+    if current_pages:
+        chapters.append((current_title if chapters else "Page 1", "\n\n".join(current_pages)))
+
+    # If no discourses were detected, keep per-page chapters for clean navigation
+    if len(chapters) == 1 and chapters[0][0] == "Front Matter":
+        return [(f"Page {i}", p) for i, p in enumerate(pages, start=1)]
+    return chapters
+
+
+def safe_epub_filename(name: str) -> str:
+    stem = Path(name or "book").stem
+    cleaned = re.sub(r"[^\w.\- ]+", "_", stem).strip(" ._") or "book"
+    return f"{cleaned[:80]}.epub"
+
+
+def build_epub_bytes(title: str, chapters: list[tuple[str, str]]) -> bytes:
     has_font = EPUB_FONT_PATH.exists()
     font_css = (
-        '@font-face { font-family: "MalayalamBody"; src: url("../Fonts/NotoSansMalayalam-Regular.ttf") format("truetype"); font-weight: 400; font-style: normal; }\n'
+        '@font-face { font-family: "MalayalamBody"; src: url("../Fonts/NotoSansMalayalam-Regular.ttf") '
+        'format("truetype"); font-weight: 400; font-style: normal; }\n'
         if has_font
         else ""
     )
     css = (
         font_css
-        + 'html, body { margin:0; padding:0; font-family:"MalayalamBody","Noto Sans Malayalam","Manjari","Rachana",sans-serif; line-height:1.7; text-align:left; hyphens:none; -webkit-hyphens:none; letter-spacing:0; word-spacing:normal; }\n'
+        + 'html, body { margin:0; padding:0; font-family:"MalayalamBody","Noto Sans Malayalam","Manjari","Rachana",sans-serif; '
+        + "line-height:1.7; text-align:left; hyphens:none; -webkit-hyphens:none; letter-spacing:0; word-spacing:normal; }\n"
+        + "h2 { font-size:1.2em; margin:1.2em 0 0.6em; break-after:avoid; }\n"
         + "p { margin:0 0 0.9em; }\n"
     )
 
@@ -301,27 +337,28 @@ def build_epub_bytes(title: str, pages: list[str]) -> bytes:
     if has_font:
         manifest.append('<item id="font-ml" href="Fonts/NotoSansMalayalam-Regular.ttf" media-type="font/ttf"/>')
 
-    spine, nav_items, chapters = [], [], []
-    for idx, page_text in enumerate(pages, start=1):
-        cid = f"page-{idx:03d}"
+    spine, nav_items, xhtml_docs = [], [], []
+    for idx, (ctitle, body) in enumerate(chapters, start=1):
+        cid = f"ch-{idx:03d}"
         manifest.append(f'<item id="{cid}" href="Text/{cid}.xhtml" media-type="application/xhtml+xml"/>')
         spine.append(f'<itemref idref="{cid}"/>')
-        nav_items.append(f'<li><a href="Text/{cid}.xhtml">Page {idx}</a></li>')
+        nav_items.append(f'<li><a href="Text/{cid}.xhtml">{html.escape(ctitle)}</a></li>')
 
         paras = [
-            f"<p>{html.escape(' '.join(p.split()))}</p>"
-            for p in re.split(r"\n{2,}", page_text)
-            if p.strip()
+            f"<p>{html.escape(' '.join(block.split()))}</p>"
+            for block in re.split(r"\n{2,}", body)
+            if block.strip()
         ] or ["<p></p>"]
 
         xhtml = (
             '<?xml version="1.0" encoding="utf-8"?>\n'
             '<!DOCTYPE html>\n'
             '<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="ml" lang="ml">\n'
-            f'<head><meta charset="utf-8"/><title>Page {idx}</title><link rel="stylesheet" href="../Styles/malayalam.css"/></head>\n'
-            f"<body><section><h2>Page {idx}</h2>{''.join(paras)}</section></body></html>"
+            f"<head><meta charset=\"utf-8\"/><title>{html.escape(ctitle)}</title>"
+            '<link rel="stylesheet" href="../Styles/malayalam.css"/></head>\n'
+            f"<body><section><h2>{html.escape(ctitle)}</h2>{''.join(paras)}</section></body></html>"
         )
-        chapters.append((f"OEBPS/Text/{cid}.xhtml", xhtml))
+        xhtml_docs.append((f"OEBPS/Text/{cid}.xhtml", xhtml))
 
     container = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
@@ -360,7 +397,7 @@ def build_epub_bytes(title: str, pages: list[str]) -> bytes:
         zf.writestr("OEBPS/Styles/malayalam.css", css, compress_type=zipfile.ZIP_DEFLATED)
         if has_font:
             zf.write(str(EPUB_FONT_PATH), "OEBPS/Fonts/NotoSansMalayalam-Regular.ttf", compress_type=zipfile.ZIP_DEFLATED)
-        for path, content in chapters:
+        for path, content in xhtml_docs:
             zf.writestr(path, content, compress_type=zipfile.ZIP_DEFLATED)
     buf.seek(0)
     return buf.getvalue()
@@ -373,27 +410,29 @@ def pdf_to_epub():
         if not upload or not upload.filename.lower().endswith(".pdf"):
             return "Please upload a valid PDF file.", 400
 
-        pages = extract_pdf_pages_best(upload.read())
+        pdf_bytes = upload.read()
+        pages = extract_pdf_pages(pdf_bytes)
         if not pages:
-            return "No extractable text found in this PDF.", 400
+            return "No extractable text found in this PDF (scanned PDFs need OCR first).", 400
 
+        chapters = group_into_chapters(pages)
         title = Path(upload.filename).stem
-        epub_bytes = build_epub_bytes(title, pages)
+        epub_bytes = build_epub_bytes(title, chapters)
         return send_file(
             io.BytesIO(epub_bytes),
             mimetype="application/epub+zip",
             as_attachment=True,
-            download_name=f"{title}.epub",
+            download_name=safe_epub_filename(upload.filename),
         )
 
-    return """<!DOCTYPE html>
+    return f"""<!DOCTYPE html>
 <html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>PDF to EPUB</title>
-<style>body{font-family:system-ui,sans-serif;background:#f5f7fb;padding:16px}.box{max-width:480px;margin:auto;background:#fff;padding:22px;border-radius:16px;box-shadow:0 4px 14px rgba(0,0,0,.06)}a{display:inline-block;margin-bottom:12px;color:#2563eb;text-decoration:none;font-weight:700}button{width:100%;padding:12px;border:0;border-radius:10px;background:#7c3aed;color:#fff;font-weight:700;margin-top:12px;font-size:15px}</style></head>
+<style>body{{font-family:system-ui,sans-serif;background:#f5f7fb;padding:16px}}.box{{max-width:480px;margin:auto;background:#fff;padding:22px;border-radius:16px;box-shadow:0 4px 14px rgba(0,0,0,.06)}}a{{display:inline-block;margin-bottom:12px;color:#2563eb;text-decoration:none;font-weight:700}}button{{width:100%;padding:12px;border:0;border-radius:10px;background:#7c3aed;color:#fff;font-weight:700;margin-top:12px;font-size:15px}}.hint{{color:#6b7280;font-size:13px;margin-top:10px}}</style></head>
 <body><div class="box"><a href="/">Home</a><h2>PDF to EPUB</h2>
 <form method="post" enctype="multipart/form-data">
   <input type="file" name="pdf_file" accept="application/pdf" required>
   <button type="submit">Convert &amp; Download EPUB</button>
-</form></div></body></html>"""
+</form><div class="hint">Max size: {MAX_PDF_MB} MB. Auto-splits Discourse chapters when present.</div></div></body></html>"""
 
 
 # ============================================================
@@ -410,7 +449,7 @@ WELCOME_TEXT = (
 )
 
 
-def send_telegram_welcome(chat_id):
+def send_telegram_welcome(chat_id: int | str):
     if not TELEGRAM_BOT_TOKEN:
         return
     try:
@@ -428,12 +467,17 @@ def send_telegram_welcome(chat_id):
             },
             timeout=10,
         )
-    except Exception as e:
-        print("[Telegram Send Error]", e)
+    except Exception as exc:
+        print("[Telegram Send Error]", exc)
 
 
 @app.route("/telegram/webhook", methods=["POST"])
 def telegram_webhook():
+    if TELEGRAM_WEBHOOK_SECRET:
+        header_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+        if header_secret != TELEGRAM_WEBHOOK_SECRET:
+            return jsonify({"ok": False}), 403
+
     data = request.get_json(silent=True) or {}
     chat_id = ((data.get("message") or {}).get("chat") or {}).get("id")
     if chat_id:
@@ -442,28 +486,22 @@ def telegram_webhook():
 
 
 # ============================================================
-# QUIZ ROUTES & APP
+# QUIZ ROUTE
 # ============================================================
 
 @app.route("/quiz")
 @app.route("/quiz/test/<path:test_id>")
 def quiz_app(test_id=None):
-    firebase_web_config = {
+    config_json = json.dumps({
         "apiKey": os.environ.get("FIREBASE_WEB_API_KEY", ""),
         "authDomain": os.environ.get("FIREBASE_WEB_AUTH_DOMAIN", ""),
         "projectId": os.environ.get("FIREBASE_PROJECT_ID", ""),
         "storageBucket": os.environ.get("FIREBASE_STORAGE_BUCKET", ""),
         "messagingSenderId": os.environ.get("FIREBASE_MESSAGING_SENDER_ID", ""),
         "appId": os.environ.get("FIREBASE_WEB_APP_ID", ""),
-    }
-
-    config_json = json.dumps(firebase_web_config)
-
-    html_doc = r"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+    })
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>CA Blockbuster Quiz</title>
 <script src="https://www.gstatic.com/firebasejs/11.10.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/11.10.0/firebase-auth-compat.js"></script>
@@ -472,15 +510,8 @@ def quiz_app(test_id=None):
 <body style="font-family:system-ui,sans-serif;padding:24px;text-align:center">
   <a href="/" style="display:inline-block;margin-bottom:16px">Home</a>
   <h2>CA Blockbuster Quiz</h2>
-  <script>
-    const firebaseConfig = __FIREBASE_CONFIG__;
-    if (firebaseConfig.apiKey && !firebase.apps.length) {
-      firebase.initializeApp(firebaseConfig);
-    }
-  </script>
-</body>
-</html>"""
-    return html_doc.replace("__FIREBASE_CONFIG__", config_json)
+  <script>window.__FIREBASE_CONFIG__ = {config_json};</script>
+</body></html>"""
 
 
 if __name__ == "__main__":
