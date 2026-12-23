@@ -4,7 +4,6 @@ import json
 import os
 import re
 import threading
-import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 from datetime import datetime, timezone
@@ -178,12 +177,8 @@ def home():
 <style>
 *{box-sizing:border-box}
 body{
-  margin:0;
-  padding:16px;
-  font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-  background:#f0f4ff;
-  color:#151522;
-  min-height:100vh;
+  margin:0;padding:16px;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  background:#f0f4ff;color:#151522;min-height:100vh;
 }
 .wrap{max-width:1100px;margin:0 auto}
 h1{margin:4px 0 18px;text-align:center;font-size:26px;color:#1f2937}
@@ -202,10 +197,7 @@ h1{margin:4px 0 18px;text-align:center;font-size:26px;color:#1f2937}
 }
 .icon{font-size:38px;line-height:1;margin-bottom:10px}
 .label{font-size:18px;line-height:1.25}
-.t1{background:#2563eb}
-.t2{background:#059669}
-.t3{background:#7c3aed}
-.t4{background:#ea580c}
+.t1{background:#2563eb}.t2{background:#059669}.t3{background:#7c3aed}.t4{background:#ea580c}
 
 @media (max-width:360px){
   body{padding:8px}
@@ -215,18 +207,13 @@ h1{margin:4px 0 18px;text-align:center;font-size:26px;color:#1f2937}
     min-height:72px;padding:12px 10px;border-radius:12px;
     flex-direction:row;justify-content:flex-start;gap:10px;text-align:left;
   }
-  .key-badge{margin:0;font-size:12px}
-  .icon{font-size:24px;margin:0}
-  .label{font-size:15px}
+  .key-badge{margin:0;font-size:12px}.icon{font-size:24px;margin:0}.label{font-size:15px}
 }
-
 @media (min-width:900px){
   body{padding:36px 24px}
   h1{font-size:34px;margin-bottom:28px}
   .grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:22px}
-  .tile{min-height:220px;padding:28px 18px}
-  .icon{font-size:50px}
-  .label{font-size:20px}
+  .tile{min-height:220px;padding:28px 18px}.icon{font-size:50px}.label{font-size:20px}
 }
 </style>
 </head>
@@ -235,24 +222,16 @@ h1{margin:4px 0 18px;text-align:center;font-size:26px;color:#1f2937}
   <h1>CA Blockbuster</h1>
   <div class="grid">
     <a class="tile t1" href="/telegram/Pathravarthakal" accesskey="1" data-key="1">
-      <span class="key-badge">1</span>
-      <span class="icon">📰</span>
-      <span class="label">Pathravarthakal</span>
+      <span class="key-badge">1</span><span class="icon">📰</span><span class="label">Pathravarthakal</span>
     </a>
     <a class="tile t2" href="/telegram/DailyCa" accesskey="2" data-key="2">
-      <span class="key-badge">2</span>
-      <span class="icon">📅</span>
-      <span class="label">Daily CA</span>
+      <span class="key-badge">2</span><span class="icon">📅</span><span class="label">Daily CA</span>
     </a>
     <a class="tile t3" href="/pdf-to-epub" accesskey="3" data-key="3">
-      <span class="key-badge">3</span>
-      <span class="icon">📚</span>
-      <span class="label">PDF to EPUB</span>
+      <span class="key-badge">3</span><span class="icon">📚</span><span class="label">PDF to EPUB</span>
     </a>
     <a class="tile t4" href="/quiz" accesskey="4" data-key="4">
-      <span class="key-badge">4</span>
-      <span class="icon">🎓</span>
-      <span class="label">Open Quiz</span>
+      <span class="key-badge">4</span><span class="icon">🎓</span><span class="label">Open Quiz</span>
     </a>
   </div>
 </div>
@@ -260,10 +239,7 @@ h1{margin:4px 0 18px;text-align:center;font-size:26px;color:#1f2937}
 document.addEventListener("keydown", function (e) {
   if (e.ctrlKey || e.altKey || e.metaKey) return;
   var link = document.querySelector('a[data-key="' + e.key + '"]');
-  if (link) {
-    e.preventDefault();
-    window.location.href = link.href;
-  }
+  if (link) { e.preventDefault(); window.location.href = link.href; }
 });
 </script>
 </body>
@@ -271,26 +247,12 @@ document.addEventListener("keydown", function (e) {
 
 
 # ============================================================
-# PDF TO EPUB (MALAYALAM CONJUNCTS, SUB-LETTERS & CHILLU SAFE)
+# PDF TO EPUB (SAFE SHAPING, NO NFC VOWEL DRIFT)
 # ============================================================
 
-CHILLU_MAP = {
-    "\u0d23\u0d4d\u200d": "\u0d7a",  # ൺ
-    "\u0d28\u0d4d\u200d": "\u0d7b",  # ൻ
-    "\u0d30\u0d4d\u200d": "\u0d7c",  # ർ
-    "\u0d32\u0d4d\u200d": "\u0d7d",  # ൽ
-    "\u0d33\u0d4d\u200d": "\u0d7e",  # ൾ
-    "\u0d15\u0d4d\u200d": "\u0d7f",  # ൿ
-}
-
-
-def normalize_malayalam_text(text: str) -> str:
+def clean_extracted_text(text: str) -> str:
     text = text or ""
-    # Preserve \u200d (ZWJ), \u200c (ZWNJ), and \u0d4d (virama) for conjuncts & sub-letters
-    text = text.replace("\u200b", "")
-    text = unicodedata.normalize("NFC", text)
-    for old, new in CHILLU_MAP.items():
-        text = text.replace(old, new)
+    text = text.replace("\u200b", "").replace("\ufeff", "")
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
@@ -302,7 +264,7 @@ def extract_pdf_pages_best(pdf_bytes: bytes) -> list[str]:
         try:
             doc = fitz.open(stream=pdf_bytes, filetype="pdf")
             for page in doc:
-                txt = normalize_malayalam_text(page.get_text("text") or "")
+                txt = clean_extracted_text(page.get_text("text") or "")
                 if txt:
                     pages.append(txt)
             doc.close()
@@ -313,7 +275,7 @@ def extract_pdf_pages_best(pdf_bytes: bytes) -> list[str]:
 
     reader = PdfReader(io.BytesIO(pdf_bytes))
     for page in reader.pages:
-        txt = normalize_malayalam_text(page.extract_text() or "")
+        txt = clean_extracted_text(page.extract_text() or "")
         if txt:
             pages.append(txt)
     return pages
@@ -328,8 +290,8 @@ def build_epub_bytes(title: str, pages: list[str]) -> bytes:
     )
     css = (
         font_css
-        + 'html, body { margin:0; padding:0; font-family:"MalayalamBody","Noto Sans Malayalam","Manjari","Rachana",sans-serif; line-height:1.65; text-align:left; hyphens:none; -webkit-hyphens:none; overflow-wrap:break-word; }\n'
-        + "p { margin:0 0 0.85em; }\n"
+        + 'html, body { margin:0; padding:0; font-family:"MalayalamBody","Noto Sans Malayalam","Manjari","Rachana",sans-serif; line-height:1.7; text-align:left; hyphens:none; -webkit-hyphens:none; letter-spacing:0; word-spacing:normal; }\n'
+        + "p { margin:0 0 0.9em; }\n"
     )
 
     manifest = [
