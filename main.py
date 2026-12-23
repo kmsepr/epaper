@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import html
 import json
 import os
@@ -197,6 +198,13 @@ def _normalize_questions(doc_ref, raw_questions, check_subcollection: bool = Tru
     except Exception:
         pass
     return normalized
+
+
+def _count_subcollection_questions(doc_ref) -> int:
+    try:
+        return sum(1 for _ in doc_ref.collection("questions").limit(200).stream())
+    except Exception:
+        return 0
 
 
 def _resolve_quiz_collection(db):
@@ -424,7 +432,7 @@ def telegram_webhook():
 
 
 # ============================================================
-# QUIZ API (CACHED NON-EMPTY, NO GOOGLE AUTH, NO MONTHLY)
+# QUIZ API (CACHED + SUBCOLLECTION COUNT, NO GOOGLE/MONTHLY)
 # ============================================================
 
 @app.route("/api/quiz/tests")
@@ -441,33 +449,66 @@ def api_quiz_tests():
         db = get_firestore()
         col_name = _resolve_quiz_collection(db)
         docs = list(db.collection(col_name).limit(150).stream())
-        tests = []
+
+        entries = []
+        need_sub_count = []
         for doc in docs:
             data = doc.to_dict() or {}
             if _is_monthly_doc(data):
                 continue
             raw_q = data.get("questions") or data.get("items") or data.get("mcqs") or []
-            q_count = (
-                len(raw_q)
-                if isinstance(raw_q, list) and raw_q
-                else int(
-                    data.get("question_count")
-                    or data.get("totalQuestions")
-                    or data.get("questions_count")
-                    or 0
-                )
+            explicit_count = (
+                data.get("question_count")
+                or data.get("questionCount")
+                or data.get("totalQuestions")
+                or data.get("total_questions")
+                or data.get("questions_count")
+                or data.get("count")
             )
+            if isinstance(raw_q, list) and raw_q:
+                q_count = len(raw_q)
+            elif explicit_count is not None:
+                q_count = int(explicit_count)
+            else:
+                q_count = 0
+                need_sub_count.append(doc)
+
             title = str(data.get("title") or data.get("name") or doc.id)
-            tests.append({
+            entries.append({
                 "id": doc.id,
                 "title": title,
                 "question_count": q_count,
                 "duration_sec": int(data.get("duration_sec") or max(60, q_count * 45)),
                 "_sort": _parse_sort_key(title),
+                "_doc": doc,
             })
-        tests.sort(key=lambda t: t["_sort"], reverse=True)
-        for t in tests:
-            t.pop("_sort", None)
+
+        if need_sub_count:
+            sub_map = {}
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                futures = {
+                    pool.submit(_count_subcollection_questions, d.reference): d.id
+                    for d in need_sub_count[:100]
+                }
+                for fut, doc_id in futures.items():
+                    sub_map[doc_id] = fut.result()
+
+            for item in entries:
+                if item["question_count"] == 0 and item["id"] in sub_map:
+                    cnt = sub_map[item["id"]]
+                    item["question_count"] = cnt
+                    item["duration_sec"] = max(60, cnt * 45)
+
+        entries.sort(key=lambda t: t["_sort"], reverse=True)
+        tests = [
+            {
+                "id": item["id"],
+                "title": item["title"],
+                "question_count": item["question_count"],
+                "duration_sec": item["duration_sec"],
+            }
+            for item in entries
+        ]
 
         payload = {"tests": tests, "collection": col_name}
         if tests:
@@ -737,7 +778,7 @@ function renderQuestion() {{
   const qs = currentTest.questions || [];
   const appEl = document.getElementById("app");
   if (!qs.length) {{
-    appEl.innerHTML = "<p class='muted'>This set has no questions.</p>";
+    appEl.innerHTML = "<p class='muted'>This set has no questions stored in a readable format.</p>";
     return;
   }}
   const q = qs[qIndex];
