@@ -1,7 +1,9 @@
 import html
 import json
 import os
+import re
 import threading
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -19,6 +21,7 @@ app = Flask(__name__)
 # ============================================================
 
 XML_FOLDER = Path(os.environ.get("XML_FOLDER", "telegram_xml"))
+CACHE_TTL_SEC = int(os.environ.get("QUIZ_CACHE_TTL_SEC", "120"))
 
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
@@ -43,13 +46,16 @@ QUIZ_COLLECTION_CANDIDATES = (
 
 XML_FOLDER.mkdir(parents=True, exist_ok=True)
 _feed_lock = threading.Lock()
+_cache_lock = threading.Lock()
 
 # ============================================================
-# FIRESTORE
+# FIRESTORE + IN-MEMORY CACHE
 # ============================================================
 
 _firestore_db = None
 _resolved_quiz_collection = None
+_tests_cache = {"expires": 0.0, "payload": None}
+_test_detail_cache = {}
 
 
 def get_firestore():
@@ -77,50 +83,102 @@ def _is_monthly_doc(data: dict) -> bool:
     return False
 
 
+def _parse_sort_key(title: str) -> tuple:
+    months = {
+        "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+        "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6,
+        "jul": 7, "july": 7, "aug": 8, "august": 8, "sep": 9, "september": 9,
+        "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+    }
+    m_iso = re.search(r"\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b", title)
+    if m_iso:
+        return (int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+    m_txt = re.search(r"\b(20\d{2})\s+([A-Za-z]+)\s+(\d{1,2})\b", title)
+    if m_txt:
+        mo = months.get(m_txt.group(2).lower(), 0)
+        return (int(m_txt.group(1)), mo, int(m_txt.group(3)))
+    return (0, 0, 0)
+
+
+def _extract_question_text(q: dict) -> str:
+    for k in (
+        "question", "question_ml", "questionText", "question_text",
+        "q", "prompt", "text", "title", "body", "statement",
+    ):
+        val = q.get(k)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
+def _extract_options(q: dict) -> list[str]:
+    for k in ("options", "choices", "answers", "opts"):
+        val = q.get(k)
+        if isinstance(val, list) and val:
+            return [str(o) for o in val]
+        if isinstance(val, dict) and val:
+            ordered = [val[key] for key in ("A", "B", "C", "D", "a", "b", "c", "d", "0", "1", "2", "3") if key in val]
+            if ordered:
+                return [str(o) for o in ordered]
+    mapped = [q[k] for k in ("A", "B", "C", "D", "optionA", "optionB", "optionC", "optionD") if k in q]
+    return [str(o) for o in mapped]
+
+
+def _extract_answer_index(q: dict, opt_count: int) -> int:
+    raw = None
+    for k in ("answer_index", "correctIndex", "correct_index", "correct", "answer", "ans", "key"):
+        if k in q and q[k] is not None:
+            raw = q[k]
+            break
+
+    if isinstance(raw, int):
+        idx = raw - 1 if raw > opt_count - 1 and raw >= 1 else raw
+    elif isinstance(raw, str):
+        s = raw.strip()
+        letter_map = {"A": 0, "B": 1, "C": 2, "D": 3, "E": 4, "1": 0, "2": 1, "3": 2, "4": 3, "5": 4}
+        if s.upper() in letter_map:
+            idx = letter_map[s.upper()]
+        else:
+            idx = 0
+    else:
+        idx = 0
+
+    if idx < 0 or idx >= opt_count:
+        return 0
+    return idx
+
+
 def _normalize_question_obj(q: dict):
     if not isinstance(q, dict):
         return None
-    options = q.get("options") or q.get("choices") or []
-    if not isinstance(options, list) or not options:
-        # Support A/B/C/D maps if present
-        mapped = [q[k] for k in ("A", "B", "C", "D") if k in q]
-        options = mapped
+    options = _extract_options(q)
     if not options:
         return None
-
-    answer_idx = q.get(
-        "answer_index",
-        q.get("correctIndex", q.get("correct_index", q.get("answer", 0))),
-    )
-    if isinstance(answer_idx, str):
-        stripped = answer_idx.strip().upper()
-        letter_map = {"A": 0, "B": 1, "C": 2, "D": 3}
-        if stripped in letter_map:
-            answer_idx = letter_map[stripped]
-        elif stripped.isdigit():
-            answer_idx = int(stripped)
-    if not isinstance(answer_idx, int) or answer_idx < 0 or answer_idx >= len(options):
-        answer_idx = 0
-
+    q_text = _extract_question_text(q)
+    exp = ""
+    for k in ("explanation", "note", "reason", "desc", "description", "solution"):
+        val = q.get(k)
+        if isinstance(val, str) and val.strip():
+            exp = val.strip()
+            break
     return {
-        "question": str(q.get("question") or q.get("text") or q.get("title") or ""),
-        "options": [str(o) for o in options],
-        "answer_index": answer_idx,
-        "explanation": str(q.get("explanation") or q.get("note") or q.get("reason") or ""),
+        "question": q_text,
+        "options": options,
+        "answer_index": _extract_answer_index(q, len(options)),
+        "explanation": exp,
     }
 
 
-def _normalize_questions(doc_ref, raw_questions):
+def _normalize_questions(doc_ref, raw_questions, check_subcollection: bool = True):
     normalized = []
     for q in raw_questions or []:
         item = _normalize_question_obj(q)
         if item:
             normalized.append(item)
 
-    if normalized:
+    if normalized or not check_subcollection:
         return normalized
 
-    # Fallback: check `questions` subcollection if questions aren't inline
     try:
         sub_docs = list(doc_ref.collection("questions").limit(200).stream())
         for sd in sub_docs:
@@ -138,19 +196,24 @@ def _resolve_quiz_collection(db):
         return _resolved_quiz_collection
 
     for name in QUIZ_COLLECTION_CANDIDATES:
-        docs = list(db.collection(name).limit(1).stream())
-        if docs:
+        if list(db.collection(name).limit(1).stream()):
             _resolved_quiz_collection = name
             return name
 
     for col in db.collections():
         if col.id.startswith("quiz") or "test" in col.id:
-            docs = list(col.limit(1).stream())
-            if docs:
+            if list(col.limit(1).stream()):
                 _resolved_quiz_collection = col.id
                 return col.id
 
     return "quiz_tests"
+
+
+def _clear_quiz_cache():
+    with _cache_lock:
+        _tests_cache["expires"] = 0.0
+        _tests_cache["payload"] = None
+        _test_detail_cache.clear()
 
 
 # ============================================================
@@ -360,29 +423,52 @@ def telegram_webhook():
 
 
 # ============================================================
-# QUIZ API (NO GOOGLE AUTH, NO MONTHLY SECTION)
+# QUIZ API (CACHED, NO GOOGLE AUTH, NO MONTHLY SECTION)
 # ============================================================
 
 @app.route("/api/quiz/tests")
 def api_quiz_tests():
+    include_empty = request.args.get("include_empty") == "1"
+    force_refresh = request.args.get("refresh") == "1"
+    now = time.monotonic()
+
+    if not force_refresh and not include_empty:
+        with _cache_lock:
+            if _tests_cache["payload"] is not None and now < _tests_cache["expires"]:
+                return jsonify(_tests_cache["payload"])
+
     try:
         db = get_firestore()
         col_name = _resolve_quiz_collection(db)
-        docs = list(db.collection(col_name).limit(100).stream())
+        docs = list(db.collection(col_name).limit(150).stream())
         tests = []
         for doc in docs:
             data = doc.to_dict() or {}
             if _is_monthly_doc(data):
                 continue
-            questions = _normalize_questions(doc.reference, data.get("questions") or data.get("items"))
+            raw_q = data.get("questions") or data.get("items") or data.get("mcqs") or []
+            questions = _normalize_questions(doc.reference, raw_q, check_subcollection=False)
             q_count = len(questions) or int(data.get("question_count") or data.get("totalQuestions") or 0)
+            if q_count == 0 and not include_empty:
+                continue
+            title = str(data.get("title") or data.get("name") or doc.id)
             tests.append({
                 "id": doc.id,
-                "title": str(data.get("title") or data.get("name") or doc.id),
+                "title": title,
                 "question_count": q_count,
                 "duration_sec": int(data.get("duration_sec") or max(60, q_count * 45)),
+                "_sort": _parse_sort_key(title),
             })
-        return jsonify({"tests": tests, "collection": col_name})
+        tests.sort(key=lambda t: t["_sort"], reverse=True)
+        for t in tests:
+            t.pop("_sort", None)
+
+        payload = {"tests": tests, "collection": col_name}
+        if not include_empty:
+            with _cache_lock:
+                _tests_cache["payload"] = payload
+                _tests_cache["expires"] = now + CACHE_TTL_SEC
+        return jsonify(payload)
     except Exception as exc:
         print("[Quiz Tests Error]", exc)
         return jsonify({"tests": [], "error": str(exc)}), 500
@@ -390,6 +476,15 @@ def api_quiz_tests():
 
 @app.route("/api/quiz/test/<path:test_id>")
 def api_quiz_test(test_id: str):
+    force_refresh = request.args.get("refresh") == "1"
+    now = time.monotonic()
+
+    if not force_refresh:
+        with _cache_lock:
+            cached = _test_detail_cache.get(test_id)
+            if cached and now < cached["expires"]:
+                return jsonify(cached["payload"])
+
     try:
         db = get_firestore()
         col_name = _resolve_quiz_collection(db)
@@ -397,20 +492,24 @@ def api_quiz_test(test_id: str):
         if not doc.exists:
             return jsonify({"error": "Test not found"}), 404
         data = doc.to_dict() or {}
-        questions = _normalize_questions(doc.reference, data.get("questions") or data.get("items"))
-        return jsonify({
+        raw_q = data.get("questions") or data.get("items") or data.get("mcqs") or []
+        questions = _normalize_questions(doc.reference, raw_q, check_subcollection=True)
+        payload = {
             "id": doc.id,
             "title": str(data.get("title") or data.get("name") or doc.id),
             "duration_sec": int(data.get("duration_sec") or max(60, len(questions) * 45)),
             "questions": questions,
-        })
+        }
+        with _cache_lock:
+            _test_detail_cache[test_id] = {"payload": payload, "expires": now + CACHE_TTL_SEC}
+        return jsonify(payload)
     except Exception as exc:
         print("[Quiz Test Error]", exc)
         return jsonify({"error": str(exc)}), 500
 
 
 # ============================================================
-# QUIZ WEB APP (NO GOOGLE LOGIN, NO MONTHLY SECTION)
+# QUIZ WEB APP (EDITORIAL UI, NO GOOGLE LOGIN, NO MONTHLY)
 # ============================================================
 
 @app.route("/quiz")
@@ -425,47 +524,111 @@ def quiz_app(test_id=None):
 <title>CA Blockbuster Quiz</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
+:root{{
+  --bg:#f3f6fb; --surface:#ffffff; --ink:#0f172a; --muted:#64748b;
+  --line:#e2e8f0; --brand:#1d4ed8; --brand-ink:#ffffff;
+  --ok:#047857; --ok-bg:#ecfdf5; --bad:#b91c1c; --bad-bg:#fef2f2;
+}}
 *{{box-sizing:border-box}}
-body{{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f4f6fb;color:#111827;padding:14px}}
-.wrap{{max-width:780px;margin:0 auto}}
-.top{{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}}
-.btn{{border:0;border-radius:10px;padding:10px 14px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block;font-size:14px}}
-.btn-home{{background:#e5e7eb;color:#111827}}
-.btn-primary{{background:#2563eb;color:#fff}}
-.btn-success{{background:#059669;color:#fff}}
-.card{{background:#fff;border-radius:16px;padding:16px;box-shadow:0 4px 14px rgba(0,0,0,.06);margin-bottom:12px}}
-.test-item{{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 14px;border:1px solid #e5e7eb;border-radius:12px;margin-bottom:10px;background:#fafbff}}
-.meta{{color:#6b7280;font-size:13px}}
-.q-head{{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-weight:700;color:#374151}}
-.q-text{{font-size:18px;font-weight:700;line-height:1.55;margin-bottom:14px}}
-.opt{{display:block;width:100%;text-align:left;padding:12px 14px;margin-bottom:8px;border:2px solid #d1d5db;border-radius:12px;background:#fff;font-size:15px;cursor:pointer}}
-.opt.selected{{border-color:#2563eb;background:#eff6ff}}
-.opt.correct{{border-color:#059669;background:#ecfdf5}}
-.opt.wrong{{border-color:#dc2626;background:#fef2f2}}
-.exp{{margin-top:10px;padding:10px 12px;border-radius:10px;background:#f3f4f6;font-size:14px;line-height:1.5}}
-.nav-row{{display:flex;gap:10px;margin-top:12px}}
-.nav-row .btn{{flex:1}}
-.score-box{{text-align:center;padding:18px}}
-.score-num{{font-size:36px;font-weight:800;color:#2563eb}}
+body{{
+  margin:0; background:var(--bg); color:var(--ink);
+  font-family:"Noto Sans Malayalam","Manjari",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  line-height:1.6; padding:18px 14px 40px;
+}}
+.wrap{{max-width:860px;margin:0 auto}}
+.topbar{{
+  position:sticky; top:10px; z-index:20;
+  display:flex; align-items:center; justify-content:space-between; gap:12px;
+  background:rgba(255,255,255,.92); backdrop-filter:blur(8px);
+  border:1px solid var(--line); border-radius:16px; padding:12px 16px;
+  box-shadow:0 6px 20px rgba(15,23,42,.06); margin-bottom:18px;
+}}
+.brand-wrap{{display:flex;align-items:center;gap:12px;min-width:0}}
+.brand-title{{margin:0;font-size:18px;font-weight:800;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.pill{{
+  background:#eff6ff; color:var(--brand); border:1px solid #bfdbfe;
+  padding:5px 10px; border-radius:999px; font-size:12px; font-weight:800; font-variant-numeric:tabular-nums;
+}}
+.btn{{
+  border:1px solid transparent; border-radius:11px; padding:9px 14px;
+  font-weight:700; font-size:14px; cursor:pointer; text-decoration:none;
+  display:inline-flex; align-items:center; justify-content:center; gap:6px;
+}}
+.btn-ghost{{background:#f8fafc;color:var(--ink);border-color:var(--line)}}
+.btn-primary{{background:var(--brand);color:var(--brand-ink)}}
+.btn-success{{background:var(--ok);color:#fff}}
+.btn:disabled{{opacity:.45;cursor:not-allowed}}
+.panel{{
+  background:var(--surface); border:1px solid var(--line); border-radius:18px;
+  padding:20px; box-shadow:0 6px 24px rgba(15,23,42,.05);
+}}
+.toolbar{{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:16px}}
+.search{{flex:1;min-width:220px;padding:10px 14px;border:1px solid var(--line);border-radius:12px;font-size:14px;background:#f8fafc;color:var(--ink)}}
+.stats-strip{{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}}
+.stat{{background:#f8fafc;border:1px solid var(--line);border-radius:12px;padding:10px 14px;font-size:13px;color:var(--muted)}}
+.stat strong{{color:var(--ink);font-size:15px}}
+.test-grid{{display:grid;gap:10px}}
+.test-card{{
+  display:flex;align-items:center;justify-content:space-between;gap:14px;
+  padding:15px 18px;border:1px solid var(--line);border-radius:14px;background:#fff;
+}}
+.test-title{{font-size:16px;font-weight:800;margin-bottom:3px}}
+.test-meta{{font-size:13px;color:var(--muted)}}
+.q-meta-row{{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;flex-wrap:wrap}}
+.progress{{height:7px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-bottom:18px}}
+.progress > div{{height:100%;background:var(--brand);transition:width .2s}}
+.q-text{{font-size:19px;font-weight:700;line-height:1.65;margin-bottom:16px;color:var(--ink)}}
+.opt{{
+  display:flex;align-items:flex-start;gap:10px;width:100%;text-align:left;
+  padding:13px 15px;margin-bottom:9px;border:1.5px solid var(--line);
+  border-radius:13px;background:#fff;font-size:15px;line-height:1.5;cursor:pointer;
+}}
+.opt:hover{{border-color:#93c5fd}}
+.opt.selected{{border-color:var(--brand);background:#eff6ff}}
+.opt.correct{{border-color:var(--ok);background:var(--ok-bg);color:var(--ok);font-weight:700}}
+.opt.wrong{{border-color:var(--bad);background:var(--bad-bg);color:var(--bad)}}
+.opt-key{{
+  min-width:24px;height:24px;border-radius:7px;background:#f1f5f9;
+  color:var(--muted);font-size:12px;font-weight:800;display:inline-flex;
+  align-items:center;justify-content:center;margin-top:1px;
+}}
+.exp{{margin-top:12px;padding:12px 14px;border-radius:12px;background:#f8fafc;border-left:4px solid var(--brand);font-size:14px}}
+.palette{{display:flex;flex-wrap:wrap;gap:6px;margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}}
+.dot{{width:32px;height:32px;border-radius:8px;border:1px solid var(--line);background:#fff;font-size:12px;font-weight:700;cursor:pointer}}
+.dot.done{{background:#dbeafe;border-color:#93c5fd;color:var(--brand)}}
+.dot.active{{background:var(--brand);color:#fff;border-color:var(--brand)}}
+.nav-row{{display:flex;gap:10px;margin-top:16px}}
+.nav-row .btn{{flex:1;padding:12px}}
+.score-hero{{text-align:center;padding:24px 16px;border:1px solid var(--line);border-radius:16px;background:#f8fafc;margin-bottom:18px}}
+.score-val{{font-size:42px;font-weight:900;color:var(--brand);line-height:1.1}}
+.review-card{{margin-bottom:12px}}
+.muted{{color:var(--muted);font-size:14px}}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="top">
-    <a class="btn btn-home" href="/">Home</a>
-    <h2 style="margin:0;font-size:20px">CA Blockbuster Quiz</h2>
-    <span id="timer" class="meta" style="font-weight:700"></span>
+  <div class="topbar">
+    <div class="brand-wrap">
+      <a class="btn btn-ghost" href="/">Home</a>
+      <h1 class="brand-title">CA Blockbuster Quiz</h1>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px">
+      <span id="timer" class="pill" style="display:none"></span>
+      <button id="backListBtn" class="btn btn-ghost" style="display:none" onclick="loadTestList()">All Sets</button>
+    </div>
   </div>
-  <div id="app" class="card">Loading quizzes...</div>
+  <div id="app" class="panel">Loading quizzes...</div>
 </div>
 <script>
 const INITIAL_TEST_ID = {initial_test_id};
 const tg = window.Telegram && window.Telegram.WebApp;
 if (tg) {{ tg.ready(); tg.expand(); }}
 
+let allTests = [];
 let currentTest = null;
 let answers = {{}};
 let qIndex = 0;
+let instantCheck = true;
 let timerId = null;
 let remainingSec = 0;
 
@@ -477,10 +640,11 @@ function startTimer(sec) {{
   stopTimer();
   remainingSec = sec || 0;
   const el = document.getElementById("timer");
+  el.style.display = remainingSec > 0 ? "inline-flex" : "none";
   function tick() {{
     const m = Math.floor(remainingSec / 60);
     const s = remainingSec % 60;
-    el.textContent = remainingSec > 0 ? `${{m}}:${{String(s).padStart(2, "0")}}` : "";
+    el.textContent = `${{m}}:${{String(s).padStart(2, "0")}}`;
     if (remainingSec <= 0) {{ stopTimer(); if (currentTest) submitQuiz(); return; }}
     remainingSec -= 1;
   }}
@@ -488,47 +652,70 @@ function startTimer(sec) {{
   timerId = setInterval(tick, 1000);
 }}
 
-async function loadTestList() {{
+async function loadTestList(refresh = false) {{
   stopTimer();
-  document.getElementById("timer").textContent = "";
+  currentTest = null;
+  document.getElementById("timer").style.display = "none";
+  document.getElementById("backListBtn").style.display = "none";
   const appEl = document.getElementById("app");
-  appEl.innerHTML = "Loading quizzes...";
+  appEl.innerHTML = "<p class='muted'>Loading practice sets...</p>";
   try {{
-    const res = await fetch("/api/quiz/tests");
+    const res = await fetch("/api/quiz/tests" + (refresh ? "?refresh=1" : ""));
     const data = await res.json();
-    const tests = data.tests || [];
-    if (!tests.length) {{
-      appEl.innerHTML = `<p class='meta'>No quizzes available right now.${{data.error ? " (" + escapeHtml(data.error) + ")" : ""}}</p>`;
-      return;
-    }}
-    appEl.innerHTML = tests.map(t => `
-      <div class="test-item">
-        <div>
-          <div style="font-weight:700">${{escapeHtml(t.title)}}</div>
-          <div class="meta">${{t.question_count}} questions</div>
-        </div>
-        <button class="btn btn-primary" onclick="openTest('${{encodeURIComponent(t.id)}}')">Start</button>
-      </div>
-    `).join("");
+    allTests = data.tests || [];
+    renderTestList("");
   }} catch (e) {{
-    appEl.innerHTML = "<p class='meta'>Failed to load quizzes.</p>";
+    appEl.innerHTML = "<p class='muted'>Unable to load quizzes right now.</p>";
   }}
+}}
+
+function renderTestList(query) {{
+  const q = (query || "").trim().toLowerCase();
+  const filtered = q ? allTests.filter(t => t.title.toLowerCase().includes(q)) : allTests;
+  const totalQ = allTests.reduce((acc, t) => acc + (t.question_count || 0), 0);
+  const appEl = document.getElementById("app");
+
+  const cards = filtered.length ? filtered.map(t => `
+    <div class="test-card">
+      <div>
+        <div class="test-title">${{escapeHtml(t.title)}}</div>
+        <div class="test-meta">${{t.question_count}} questions · ~${{Math.max(1, Math.round((t.duration_sec || 60) / 60))}} min</div>
+      </div>
+      <button class="btn btn-primary" onclick="openTest('${{encodeURIComponent(t.id)}}')">Start</button>
+    </div>
+  `).join("") : "<p class='muted'>No matching quiz sets.</p>";
+
+  appEl.innerHTML = `
+    <div class="stats-strip">
+      <div class="stat"><strong>${{allTests.length}}</strong> active sets</div>
+      <div class="stat"><strong>${{totalQ}}</strong> total questions</div>
+    </div>
+    <div class="toolbar">
+      <input id="searchInput" class="search" type="search" placeholder="Search by date or topic (e.g. Dec 15)..." value="${{escapeHtml(query)}}">
+      <button class="btn btn-ghost" onclick="loadTestList(true)">Refresh</button>
+    </div>
+    <div class="test-grid">${{cards}}</div>
+  `;
+
+  const input = document.getElementById("searchInput");
+  input.addEventListener("input", () => renderTestList(input.value));
 }}
 
 async function openTest(encodedId) {{
   const testId = decodeURIComponent(encodedId);
   const appEl = document.getElementById("app");
-  appEl.innerHTML = "Loading test...";
+  document.getElementById("backListBtn").style.display = "inline-flex";
+  appEl.innerHTML = "<p class='muted'>Loading questions...</p>";
   try {{
     const res = await fetch(`/api/quiz/test/${{encodeURIComponent(testId)}}`);
-    if (!res.ok) {{ appEl.innerHTML = "<p class='meta'>Test not found.</p>"; return; }}
+    if (!res.ok) {{ appEl.innerHTML = "<p class='muted'>Quiz set not found.</p>"; return; }}
     currentTest = await res.json();
     answers = {{}};
     qIndex = 0;
     startTimer(currentTest.duration_sec || 300);
     renderQuestion();
   }} catch (e) {{
-    appEl.innerHTML = "<p class='meta'>Failed to load test.</p>";
+    appEl.innerHTML = "<p class='muted'>Failed to load quiz set.</p>";
   }}
 }}
 
@@ -536,38 +723,60 @@ function renderQuestion() {{
   const qs = currentTest.questions || [];
   const appEl = document.getElementById("app");
   if (!qs.length) {{
-    appEl.innerHTML = "<p class='meta'>This test has no questions.</p><button class='btn btn-home' onclick='loadTestList()'>Back</button>";
+    appEl.innerHTML = "<p class='muted'>This set has no questions.</p>";
     return;
   }}
   const q = qs[qIndex];
+  const promptText = q.question || "(Question text missing in Firestore document)";
   const picked = answers[qIndex];
+  const pct = Math.round(((qIndex + 1) / qs.length) * 100);
+  const letters = ["A", "B", "C", "D", "E"];
+
   const optsHtml = q.options.map((opt, idx) => {{
     let cls = "opt";
-    if (picked === idx) cls += " selected";
-    return `<button class="${{cls}}" onclick="pickOption(${{idx}})">${{escapeHtml(opt)}}</button>`;
+    if (instantCheck && picked !== undefined) {{
+      if (idx === q.answer_index) cls += " correct";
+      else if (idx === picked) cls += " wrong";
+    }} else if (picked === idx) {{
+      cls += " selected";
+    }}
+    return `<button class="${{cls}}" onclick="pickOption(${{idx}})"><span class="opt-key">${{letters[idx] || idx + 1}}</span><span>${{escapeHtml(opt)}}</span></button>`;
+  }}).join("");
+
+  const expHtml = (instantCheck && picked !== undefined && q.explanation)
+    ? `<div class="exp">${{escapeHtml(q.explanation)}}</div>` : "";
+
+  const dots = qs.map((_, i) => {{
+    let cls = "dot";
+    if (i === qIndex) cls += " active";
+    else if (answers[i] !== undefined) cls += " done";
+    return `<button class="${{cls}}" onclick="jumpQ(${{i}})">${{i + 1}}</button>`;
   }}).join("");
 
   appEl.innerHTML = `
-    <div class="q-head">
-      <span>${{escapeHtml(currentTest.title)}}</span>
-      <span>${{qIndex + 1}} / ${{qs.length}}</span>
+    <div class="q-meta-row">
+      <span class="pill">${{escapeHtml(currentTest.title)}}</span>
+      <label class="muted" style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" ${{instantCheck ? "checked" : ""}} onchange="toggleInstant(this.checked)"> Instant answer check
+      </label>
     </div>
-    <div class="q-text">${{escapeHtml(q.question)}}</div>
+    <div class="progress"><div style="width:${{pct}}%"></div></div>
+    <div class="q-text">${{qIndex + 1}}. ${{escapeHtml(promptText)}}</div>
     <div>${{optsHtml}}</div>
+    ${{expHtml}}
     <div class="nav-row">
-      <button class="btn btn-home" onclick="prevQ()" ${{qIndex === 0 ? "disabled" : ""}}>Previous</button>
+      <button class="btn btn-ghost" onclick="prevQ()" ${{qIndex === 0 ? "disabled" : ""}}>Previous</button>
       ${{qIndex < qs.length - 1
         ? `<button class="btn btn-primary" onclick="nextQ()">Next</button>`
-        : `<button class="btn btn-success" onclick="submitQuiz()">Submit</button>`}}
+        : `<button class="btn btn-success" onclick="submitQuiz()">Finish &amp; Score</button>`}}
     </div>
+    <div class="palette">${{dots}}</div>
   `;
 }}
 
-function pickOption(idx) {{
-  answers[qIndex] = idx;
-  renderQuestion();
-}}
-
+function toggleInstant(v) {{ instantCheck = v; renderQuestion(); }}
+function pickOption(idx) {{ answers[qIndex] = idx; renderQuestion(); }}
+function jumpQ(i) {{ qIndex = i; renderQuestion(); }}
 function prevQ() {{ if (qIndex > 0) {{ qIndex -= 1; renderQuestion(); }} }}
 function nextQ() {{ if (qIndex < currentTest.questions.length - 1) {{ qIndex += 1; renderQuestion(); }} }}
 
@@ -586,16 +795,18 @@ function submitQuiz() {{
       return `<div class="${{cls}}">${{escapeHtml(opt)}}</div>`;
     }}).join("");
     const exp = q.explanation ? `<div class="exp">${{escapeHtml(q.explanation)}}</div>` : "";
-    return `<div class="card"><div class="q-text">${{i + 1}}. ${{escapeHtml(q.question)}}</div>${{opts}}${{exp}}</div>`;
+    return `<div class="panel review-card"><div class="q-text">${{i + 1}}. ${{escapeHtml(q.question || "")}}</div>${{opts}}${{exp}}</div>`;
   }}).join("");
 
+  const acc = qs.length ? Math.round((correct / qs.length) * 100) : 0;
   document.getElementById("app").innerHTML = `
-    <div class="score-box">
-      <div class="score-num">${{correct}} / ${{qs.length}}</div>
-      <div class="meta" style="margin-top:6px">${{escapeHtml(currentTest.title)}}</div>
-      <div style="margin-top:14px;display:flex;gap:10px;justify-content:center">
-        <button class="btn btn-primary" onclick="openTest('${{encodeURIComponent(currentTest.id)}}')">Retry</button>
-        <button class="btn btn-home" onclick="loadTestList()">All Quizzes</button>
+    <div class="score-hero">
+      <div class="muted">${{escapeHtml(currentTest.title)}}</div>
+      <div class="score-val">${{correct}} / ${{qs.length}}</div>
+      <div class="muted" style="margin-top:6px">Accuracy: ${{acc}}%</div>
+      <div style="margin-top:16px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+        <button class="btn btn-primary" onclick="openTest('${{encodeURIComponent(currentTest.id)}}')">Retry Set</button>
+        <button class="btn btn-ghost" onclick="loadTestList()">All Sets</button>
       </div>
     </div>
     ${{reviewHtml}}
@@ -609,6 +820,16 @@ function escapeHtml(str) {{
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 }}
+
+document.addEventListener("keydown", function (e) {{
+  if (!currentTest || document.activeElement.tagName === "INPUT") return;
+  if (e.key === "ArrowRight") nextQ();
+  else if (e.key === "ArrowLeft") prevQ();
+  else if (["1","2","3","4"].includes(e.key)) {{
+    const idx = Number(e.key) - 1;
+    if (idx < (currentTest.questions[qIndex]?.options.length || 0)) pickOption(idx);
+  }}
+}});
 
 if (INITIAL_TEST_ID) {{
   openTest(encodeURIComponent(INITIAL_TEST_ID));
