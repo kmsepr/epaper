@@ -16,7 +16,7 @@ import firebase_admin
 import requests
 from bs4 import BeautifulSoup
 from firebase_admin import credentials, firestore
-from flask import Flask, jsonify, request, send_file
+from flask import Flask, Response, jsonify, request, send_file
 from pypdf import PdfReader
 
 app = Flask(__name__)
@@ -65,37 +65,42 @@ TELEGRAM_CHANNELS = {
 
 os.makedirs(XML_FOLDER, exist_ok=True)
 
+_updater_started = False
+_updater_lock = threading.Lock()
+_feed_lock = threading.Lock()
+
 
 # ============================================================
 # TELEGRAM FEED (NO ARCHIVE, NO AUDIO)
 # ============================================================
 
 def fetch_telegram_xml(name, url):
-    try:
-        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-        r.raise_for_status()
-        soup = BeautifulSoup(r.text, "html.parser")
-        rss_root = ET.Element("rss", version="2.0")
-        channel = ET.SubElement(rss_root, "channel")
-        ET.SubElement(channel, "title").text = f"{name} Telegram Feed"
+    with _feed_lock:
+        try:
+            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+            r.raise_for_status()
+            soup = BeautifulSoup(r.text, "html.parser")
+            rss_root = ET.Element("rss", version="2.0")
+            channel = ET.SubElement(rss_root, "channel")
+            ET.SubElement(channel, "title").text = f"{name} Telegram Feed"
 
-        for msg in soup.select(".tgme_widget_message_wrap")[:80]:
-            date_tag = msg.select_one("a.tgme_widget_message_date")
-            link = date_tag.get("href", url) if date_tag else url
-            text_tag = msg.select_one(".tgme_widget_message_text")
-            desc_html = text_tag.decode_contents() if text_tag else ""
-            clean_text = BeautifulSoup(desc_html, "html.parser").get_text(" ", strip=True)
+            for msg in soup.select(".tgme_widget_message_wrap")[:80]:
+                date_tag = msg.select_one("a.tgme_widget_message_date")
+                link = date_tag.get("href", url) if date_tag else url
+                text_tag = msg.select_one(".tgme_widget_message_text")
+                desc_html = text_tag.decode_contents() if text_tag else ""
+                clean_text = BeautifulSoup(desc_html, "html.parser").get_text(" ", strip=True)
 
-            item = ET.SubElement(channel, "item")
-            ET.SubElement(item, "title").text = clean_text[:100]
-            ET.SubElement(item, "link").text = link
-            ET.SubElement(item, "description").text = clean_text
+                item = ET.SubElement(channel, "item")
+                ET.SubElement(item, "title").text = clean_text[:100]
+                ET.SubElement(item, "link").text = link
+                ET.SubElement(item, "description").text = clean_text
 
-        xml_path = os.path.join(XML_FOLDER, f"{name}.xml")
-        ET.ElementTree(rss_root).write(xml_path, encoding="utf-8", xml_declaration=True)
-        print("[Feed Updated]", name)
-    except Exception as e:
-        print("[Telegram Error]", name, e)
+            xml_path = os.path.join(XML_FOLDER, f"{name}.xml")
+            ET.ElementTree(rss_root).write(xml_path, encoding="utf-8", xml_declaration=True)
+            print("[Feed Updated]", name)
+        except Exception as e:
+            print("[Telegram Error]", name, e)
 
 
 def telegram_updater():
@@ -105,9 +110,23 @@ def telegram_updater():
         time.sleep(600)
 
 
+def start_background_updater():
+    global _updater_started
+    with _updater_lock:
+        if _updater_started:
+            return
+        _updater_started = True
+        threading.Thread(target=telegram_updater, daemon=True).start()
+
+
 # ============================================================
-# TELEGRAM FEED PAGE
+# TELEGRAM FEED PAGE & FAVICON
 # ============================================================
+
+@app.route("/favicon.ico")
+def favicon():
+    return Response(status=204)
+
 
 @app.route("/telegram/<channel_name>")
 def telegram_html(channel_name):
@@ -235,8 +254,9 @@ def build_epub_bytes(title: str, pages: list[str]) -> bytes:
             '<?xml version="1.0" encoding="utf-8"?>\n'
             '<!DOCTYPE html>\n'
             '<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="ml" lang="ml">\n'
-            f"<head><meta charset=\"utf-8\"/><title>Page {idx}</title>"
-            '<link rel="stylesheet" href="../Styles/malayalam.css"/></head>\n'
+            '<head><meta charset="utf-8"/><title>Page '
+            + str(idx)
+            + '</title><link rel="stylesheet" href="../Styles/malayalam.css"/></head>\n'
             f"<body><section><h2>Page {idx}</h2>{''.join(paras)}</section></body></html>"
         )
         chapters.append((f"OEBPS/Text/{cid}.xhtml", xhtml))
@@ -251,7 +271,7 @@ def build_epub_bytes(title: str, pages: list[str]) -> bytes:
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<!DOCTYPE html>\n'
         '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="ml" lang="ml">\n'
-        "<head><meta charset=\"utf-8\"/><title>Contents</title></head>\n"
+        '<head><meta charset="utf-8"/><title>Contents</title></head>\n'
         f'<body><nav epub:type="toc" id="toc"><ol>{"".join(nav_items)}</ol></nav></body></html>'
     )
     modified = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -379,7 +399,8 @@ def quiz_app(test_id=None):
 <body><h3>CA Blockbuster Quiz</h3><script>window.__FIREBASE_CONFIG__ = {config_json};</script></body></html>"""
 
 
+start_background_updater()
+
 if __name__ == "__main__":
-    threading.Thread(target=telegram_updater, daemon=True).start()
     port = int(os.environ.get("PORT", 8000))
     app.run(host="0.0.0.0", port=port)
