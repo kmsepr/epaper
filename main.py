@@ -37,7 +37,11 @@ def get_firestore():
     if not firebase_json:
         raise RuntimeError("FIREBASE_SERVICE_ACCOUNT_JSON is not configured")
 
-    service_account_info = json.loads(firebase_json)
+    try:
+        service_account_info = json.loads(firebase_json)
+    except json.JSONDecodeError as e:
+        raise RuntimeError("FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON") from e
+
     if not firebase_admin._apps:
         firebase_admin.initialize_app(credentials.Certificate(service_account_info))
 
@@ -71,7 +75,7 @@ _feed_lock = threading.Lock()
 
 
 # ============================================================
-# TELEGRAM FEED (NO ARCHIVE, NO AUDIO)
+# TELEGRAM FEED (NO AUDIO, NO ARCHIVE)
 # ============================================================
 
 def fetch_telegram_xml(name, url):
@@ -104,6 +108,8 @@ def fetch_telegram_xml(name, url):
 
 
 def telegram_updater():
+    # Let HTTP bind and pass startup health checks before first scrape
+    time.sleep(10)
     while True:
         for name, url in TELEGRAM_CHANNELS.items():
             fetch_telegram_xml(name, url)
@@ -120,7 +126,7 @@ def start_background_updater():
 
 
 # ============================================================
-# TELEGRAM FEED PAGE & FAVICON
+# FAVICON & TELEGRAM PAGES
 # ============================================================
 
 @app.route("/favicon.ico")
@@ -254,9 +260,7 @@ def build_epub_bytes(title: str, pages: list[str]) -> bytes:
             '<?xml version="1.0" encoding="utf-8"?>\n'
             '<!DOCTYPE html>\n'
             '<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="ml" lang="ml">\n'
-            '<head><meta charset="utf-8"/><title>Page '
-            + str(idx)
-            + '</title><link rel="stylesheet" href="../Styles/malayalam.css"/></head>\n'
+            f'<head><meta charset="utf-8"/><title>Page {idx}</title><link rel="stylesheet" href="../Styles/malayalam.css"/></head>\n'
             f"<body><section><h2>Page {idx}</h2>{''.join(paras)}</section></body></html>"
         )
         chapters.append((f"OEBPS/Text/{cid}.xhtml", xhtml))
@@ -379,24 +383,145 @@ def telegram_webhook():
 
 
 # ============================================================
-# QUIZ ROUTE
+# QUIZ ROUTES & APP
 # ============================================================
 
 @app.route("/quiz")
 @app.route("/quiz/test/<path:test_id>")
 def quiz_app(test_id=None):
-    config_json = json.dumps({
+    firebase_web_config = {
         "apiKey": os.environ.get("FIREBASE_WEB_API_KEY", ""),
         "authDomain": os.environ.get("FIREBASE_WEB_AUTH_DOMAIN", ""),
         "projectId": os.environ.get("FIREBASE_PROJECT_ID", ""),
         "storageBucket": os.environ.get("FIREBASE_STORAGE_BUCKET", ""),
         "messagingSenderId": os.environ.get("FIREBASE_MESSAGING_SENDER_ID", ""),
         "appId": os.environ.get("FIREBASE_WEB_APP_ID", ""),
-    })
-    return f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CA Blockbuster Quiz</title></head>
-<body><h3>CA Blockbuster Quiz</h3><script>window.__FIREBASE_CONFIG__ = {config_json};</script></body></html>"""
+    }
+
+    config_json = json.dumps(firebase_web_config)
+
+    html_doc = r"""
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CA Blockbuster</title>
+
+<script src="https://www.gstatic.com/firebasejs/11.10.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/11.10.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore-compat.js"></script>
+
+<style>
+*{box-sizing:border-box}
+:root{
+  --bg:#f7f7fb;
+  --bg2:#eef2ff;
+  --panel:#ffffff;
+  --text:#151522;
+  --muted:#716f80;
+  --line:#e9e3f7;
+  --purple:#6756e8;
+  --purple2:#7a49ad;
+  --soft:#eee7ff;
+  --shadow:0 12px 35px rgba(86,65,180,.10);
+}
+body.dark{
+  --bg:#0d1020;
+  --bg2:#16172b;
+  --panel:#191c2d;
+  --text:#f6f5fb;
+  --muted:#a9a7b8;
+  --line:#2b2e42;
+  --soft:#292342;
+  --shadow:0 12px 35px rgba(0,0,0,.28);
+}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
+  background:linear-gradient(135deg,var(--bg2),var(--bg));
+  margin:0;
+  color:var(--text);
+  min-height:100vh;
+}
+button,input,textarea,select{font:inherit}
+button{cursor:pointer}
+.hidden{display:none!important}
+.container{max-width:1180px;margin:auto;padding:18px}
+.header{
+  background:var(--panel);border:1px solid var(--line);border-radius:24px;
+  padding:13px 18px;display:flex;align-items:center;justify-content:space-between;
+  box-shadow:var(--shadow);position:sticky;top:10px;z-index:20;
+}
+.brand{display:flex;align-items:center;gap:12px;min-width:220px}
+.brandIcon{
+  width:42px;height:42px;border-radius:14px;display:flex;align-items:center;justify-content:center;
+  background:linear-gradient(135deg,#7659f3,#25a9d8);color:white;font-size:20px;
+}
+.headerRight{display:flex;align-items:center;gap:12px}
+.navBtn{
+  border:1px solid var(--line);background:var(--panel);color:var(--text);
+  padding:8px 12px;border-radius:14px;font-size:13px;font-weight:700;
+}
+.userChip{
+  display:flex;align-items:center;gap:8px;background:var(--soft);border:1px solid #ded3ff;
+  border-radius:22px;padding:4px 8px 4px 4px;color:var(--text);
+}
+.userAvatar{
+  width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,#7259e8,#1aa8d6);
+  color:white;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;
+}
+.loginPage{
+  min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;
+  background:linear-gradient(135deg,#e9e7ff,#f8f8fc);
+}
+.loginBox{
+  width:100%;max-width:500px;background:white;border-radius:24px;overflow:hidden;
+  border:1px solid #ddd8f0;box-shadow:0 18px 50px rgba(72,55,145,.18);
+}
+.loginHead{
+  padding:28px 20px 18px;text-align:center;
+  background:linear-gradient(135deg,#6675e7,#7848a8);color:white;
+}
+.loginBody{padding:22px}
+.google{
+  width:100%;border:1px solid #ddd;border-radius:12px;padding:14px;background:white;color:#222;
+  font-weight:600;display:flex;align-items:center;justify-content:center;gap:10px;font-size:15px;
+}
+</style>
+</head>
+<body>
+<div id="loginPage" class="loginPage">
+  <div class="loginBox">
+    <div class="loginHead">
+      <h1>CA Blockbuster</h1>
+      <p>Welcome back</p>
+    </div>
+    <div class="loginBody">
+      <button class="google" id="googleButton" type="button">Continue with Google</button>
+    </div>
+  </div>
+</div>
+<div id="appPage" class="hidden">
+  <div class="container">
+    <header class="header">
+      <div class="brand"><div class="brandIcon">🎓</div></div>
+      <div class="headerRight">
+        <button class="navBtn" id="homeNav" type="button">🏠</button>
+        <div class="userChip" id="topProfileChip"><div class="userAvatar" id="userAvatar">S</div></div>
+      </div>
+    </header>
+  </div>
+</div>
+<script>
+const firebaseConfig = __FIREBASE_CONFIG__;
+if (firebaseConfig.apiKey && !firebase.apps.length) {
+  firebase.initializeApp(firebaseConfig);
+}
+</script>
+</body>
+</html>
+"""
+    return html_doc.replace("__FIREBASE_CONFIG__", config_json)
 
 
 start_background_updater()
