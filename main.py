@@ -133,29 +133,59 @@ def _extract_options(q: dict) -> list[str]:
     return [str(o) for o in mapped]
 
 
-def _extract_answer_index(q: dict, opt_count: int) -> int:
+def _extract_answer_index(q: dict, options: list[str]) -> int:
+    opt_count = len(options)
+    if opt_count == 0:
+        return 0
+
     raw = None
     for k in (
-        "answer_index", "correctIndex", "correct_index",
-        "correct", "answer", "ans", "key",
+        "answer_index", "answerIndex", "correctIndex", "correct_index",
+        "correctAnswer", "correct_answer", "answerText", "answer_text",
+        "correctOption", "correct_option", "correct", "answer", "ans", "key",
     ):
-        if k in q and q[k] is not None:
+        if k in q and q[k] is not None and str(q[k]).strip() != "":
             raw = q[k]
             break
 
-    if isinstance(raw, int):
-        idx = raw - 1 if raw > opt_count - 1 and raw >= 1 else raw
-    elif isinstance(raw, str):
-        s = raw.strip()
-        letter_map = {
-            "A": 0, "B": 1, "C": 2, "D": 3, "E": 4,
-            "1": 0, "2": 1, "3": 2, "4": 3, "5": 4,
-        }
-        idx = letter_map.get(s.upper(), 0)
-    else:
-        idx = 0
+    if isinstance(raw, bool):
+        return 0
 
-    return 0 if idx < 0 or idx >= opt_count else idx
+    if isinstance(raw, (int, float)):
+        idx = int(raw)
+        if 0 <= idx < opt_count:
+            return idx
+        if 1 <= idx <= opt_count:
+            return idx - 1
+        return 0
+
+    if isinstance(raw, str):
+        s = raw.strip()
+        norm_opts = [re.sub(r"\s+", " ", o.strip()).lower() for o in options]
+        norm_s = re.sub(r"\s+", " ", s).lower()
+
+        if norm_s in norm_opts:
+            return norm_opts.index(norm_s)
+
+        letter_map = {"A": 0, "B": 1, "C": 2, "D": 3, "E": 4}
+        upper_s = s.upper()
+        if upper_s in letter_map and letter_map[upper_s] < opt_count:
+            return letter_map[upper_s]
+
+        m_opt = re.match(r"^(?:OPTION\s*)?([A-E])[\).\:\-\s]*$", upper_s)
+        if m_opt:
+            idx = letter_map[m_opt.group(1)]
+            if idx < opt_count:
+                return idx
+
+        if s.isdigit():
+            idx = int(s)
+            if 0 <= idx < opt_count:
+                return idx
+            if 1 <= idx <= opt_count:
+                return idx - 1
+
+    return 0
 
 
 def _normalize_question_obj(q: dict):
@@ -174,7 +204,7 @@ def _normalize_question_obj(q: dict):
     return {
         "question": q_text,
         "options": options,
-        "answer_index": _extract_answer_index(q, len(options)),
+        "answer_index": _extract_answer_index(q, options),
         "explanation": exp,
     }
 
