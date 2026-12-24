@@ -128,7 +128,13 @@ def _extract_options_and_flag_index(q: dict) -> tuple[list[str], int | None]:
             flag_idx = None
             for i, item in enumerate(val):
                 if isinstance(item, dict):
-                    label = item.get("text") or item.get("option") or item.get("label") or item.get("value") or ""
+                    label = (
+                        item.get("text")
+                        or item.get("option")
+                        or item.get("label")
+                        or item.get("value")
+                        or ""
+                    )
                     opts.append(str(label))
                     if item.get("isCorrect") or item.get("is_correct") or item.get("correct"):
                         flag_idx = i
@@ -152,35 +158,30 @@ def _extract_options_and_flag_index(q: dict) -> tuple[list[str], int | None]:
     return [str(o) for o in mapped], None
 
 
-def _extract_answer_index(q: dict, options: list[str], flag_idx: int | None, external_answer=None) -> int:
+def _extract_answer_index(
+    q: dict, options: list[str], flag_idx: int | None, external_answer=None
+) -> int | None:
     opt_count = len(options)
     if opt_count == 0:
-        return 0
+        return None
     if flag_idx is not None and 0 <= flag_idx < opt_count:
         return flag_idx
 
     raw = external_answer
     if raw is None or (isinstance(raw, str) and not raw.strip()):
         for k in (
-            "answer_index", "answerIndex", "correctIndex", "correct_index",
             "correctAnswer", "correct_answer", "answerText", "answer_text",
+            "answer_index", "answerIndex", "correctIndex", "correct_index",
             "correctOption", "correct_option", "correct", "answer", "ans", "key",
         ):
             if k in q and q[k] is not None and str(q[k]).strip() != "":
                 raw = q[k]
                 break
 
-    if isinstance(raw, bool):
-        return 0
+    if raw is None or isinstance(raw, bool):
+        return None
 
-    if isinstance(raw, (int, float)):
-        idx = int(raw)
-        if 0 <= idx < opt_count:
-            return idx
-        if 1 <= idx <= opt_count:
-            return idx - 1
-        return 0
-
+    # Value-first matching for strings so numeric options like "1"-"4" match by text first.
     if isinstance(raw, str):
         s = raw.strip()
         norm_opts = [_norm_compare(o) for o in options]
@@ -189,9 +190,8 @@ def _extract_answer_index(q: dict, options: list[str], flag_idx: int | None, ext
         if norm_s in norm_opts:
             return norm_opts.index(norm_s)
 
-        # Partial containment match for minor punctuation/prefix differences
         for i, no in enumerate(norm_opts):
-            if no and (no == norm_s or (len(norm_s) >= 3 and norm_s in no)):
+            if no and len(norm_s) >= 3 and norm_s in no:
                 return i
 
         letter_map = {"A": 0, "B": 1, "C": 2, "D": 3, "E": 4}
@@ -211,12 +211,25 @@ def _extract_answer_index(q: dict, options: list[str], flag_idx: int | None, ext
                 return idx
             if 1 <= idx <= opt_count:
                 return idx - 1
+        return None
 
-    return 0
+    if isinstance(raw, (int, float)):
+        idx = int(raw)
+        if 0 <= idx < opt_count:
+            return idx
+        if 1 <= idx <= opt_count:
+            return idx - 1
+        return None
+
+    return None
 
 
-def _lookup_external_answer(doc_data: dict, q_obj: dict, idx: int, doc_id: str):
-    ans_map = doc_data.get("answers") or doc_data.get("correct_answers") or doc_data.get("correctAnswers")
+def _lookup_external_answer(doc_data: dict, idx: int, doc_id: str):
+    ans_map = (
+        doc_data.get("answers")
+        or doc_data.get("correct_answers")
+        or doc_data.get("correctAnswers")
+    )
     if isinstance(ans_map, list) and idx < len(ans_map):
         return ans_map[idx]
     if isinstance(ans_map, dict):
@@ -251,7 +264,7 @@ def _normalize_questions(doc_ref, doc_data: dict, raw_questions, check_subcollec
     normalized = []
     for i, q in enumerate(raw_questions or []):
         q_id = str(q.get("id") or "") if isinstance(q, dict) else ""
-        ext_ans = _lookup_external_answer(doc_data, q if isinstance(q, dict) else {}, i, q_id)
+        ext_ans = _lookup_external_answer(doc_data, i, q_id)
         item = _normalize_question_obj(q, ext_ans)
         if item:
             normalized.append(item)
@@ -263,7 +276,7 @@ def _normalize_questions(doc_ref, doc_data: dict, raw_questions, check_subcollec
         sub_docs = list(doc_ref.collection("questions").limit(200).stream())
         for i, sd in enumerate(sub_docs):
             sd_data = sd.to_dict() or {}
-            ext_ans = _lookup_external_answer(doc_data, sd_data, i, sd.id)
+            ext_ans = _lookup_external_answer(doc_data, i, sd.id)
             item = _normalize_question_obj(sd_data, ext_ans)
             if item:
                 normalized.append(item)
@@ -656,15 +669,15 @@ def quiz_app(test_id=None):
 body{{
   margin:0; background:var(--bg); color:var(--ink);
   font-family:"Noto Sans Malayalam","Manjari",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-  line-height:1.6; padding:18px 14px 40px;
+  line-height:1.6; padding:88px 14px 40px;
 }}
 .wrap{{max-width:860px;margin:0 auto}}
 .topbar{{
-  position:sticky; top:10px; z-index:20;
+  position:fixed; top:10px; left:14px; right:14px; max-width:860px; margin:0 auto; z-index:20;
   display:flex; align-items:center; justify-content:space-between; gap:12px;
-  background:rgba(255,255,255,.92); backdrop-filter:blur(8px);
+  background:rgba(255,255,255,.96); backdrop-filter:blur(8px);
   border:1px solid var(--line); border-radius:16px; padding:12px 16px;
-  box-shadow:0 6px 20px rgba(15,23,42,.06); margin-bottom:18px;
+  box-shadow:0 6px 20px rgba(15,23,42,.08);
 }}
 .brand-wrap{{display:flex;align-items:center;gap:12px;min-width:0}}
 .brand-title{{margin:0;font-size:18px;font-weight:800;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
@@ -700,7 +713,7 @@ body{{
 .q-meta-row{{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;flex-wrap:wrap}}
 .progress{{height:7px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-bottom:18px}}
 .progress > div{{height:100%;background:var(--brand);transition:width .2s}}
-.q-text{{font-size:19px;font-weight:700;line-height:1.65;margin-bottom:16px;color:var(--ink)}}
+.q-text{{font-size:19px;font-weight:700;line-height:1.7;margin-bottom:16px;color:var(--ink)}}
 .opt{{
   display:flex;align-items:flex-start;gap:10px;width:100%;text-align:left;
   padding:13px 15px;margin-bottom:9px;border:1.5px solid var(--line);
@@ -856,13 +869,14 @@ function renderQuestion() {{
   const q = qs[qIndex];
   const promptText = q.question || "(Question text missing in Firestore document)";
   const picked = answers[qIndex];
+  const keyIdx = Number.isInteger(q.answer_index) ? q.answer_index : null;
   const pct = Math.round(((qIndex + 1) / qs.length) * 100);
   const letters = ["A", "B", "C", "D", "E"];
 
   const optsHtml = q.options.map((opt, idx) => {{
     let cls = "opt";
     if (instantCheck && picked !== undefined) {{
-      if (idx === q.answer_index) cls += " correct";
+      if (keyIdx !== null && idx === keyIdx) cls += " correct";
       else if (idx === picked) cls += " wrong";
     }} else if (picked === idx) {{
       cls += " selected";
@@ -913,11 +927,12 @@ function submitQuiz() {{
   let correct = 0;
   const reviewHtml = qs.map((q, i) => {{
     const picked = answers[i];
-    const isRight = picked === q.answer_index;
+    const keyIdx = Number.isInteger(q.answer_index) ? q.answer_index : null;
+    const isRight = keyIdx !== null && picked === keyIdx;
     if (isRight) correct += 1;
     const opts = q.options.map((opt, idx) => {{
       let cls = "opt";
-      if (idx === q.answer_index) cls += " correct";
+      if (keyIdx !== null && idx === keyIdx) cls += " correct";
       else if (idx === picked) cls += " wrong";
       return `<div class="${{cls}}">${{escapeHtml(opt)}}</div>`;
     }}).join("");
