@@ -5,6 +5,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -101,6 +102,13 @@ def _parse_sort_key(title: str) -> tuple:
     return (0, 0, 0)
 
 
+def _norm_compare(s: str) -> str:
+    s = unicodedata.normalize("NFC", str(s or ""))
+    s = re.sub(r"[\u200b\u200c\u200d\ufeff\u00a0]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip().lower()
+    return s
+
+
 def _extract_question_text(q: dict) -> str:
     for k in (
         "question", "question_ml", "questionText", "question_text",
@@ -112,11 +120,21 @@ def _extract_question_text(q: dict) -> str:
     return ""
 
 
-def _extract_options(q: dict) -> list[str]:
+def _extract_options_and_flag_index(q: dict) -> tuple[list[str], int | None]:
     for k in ("options", "choices", "answers", "opts"):
         val = q.get(k)
         if isinstance(val, list) and val:
-            return [str(o) for o in val]
+            opts = []
+            flag_idx = None
+            for i, item in enumerate(val):
+                if isinstance(item, dict):
+                    label = item.get("text") or item.get("option") or item.get("label") or item.get("value") or ""
+                    opts.append(str(label))
+                    if item.get("isCorrect") or item.get("is_correct") or item.get("correct"):
+                        flag_idx = i
+                else:
+                    opts.append(str(item))
+            return opts, flag_idx
         if isinstance(val, dict) and val:
             ordered = [
                 val[key]
@@ -124,29 +142,33 @@ def _extract_options(q: dict) -> list[str]:
                 if key in val
             ]
             if ordered:
-                return [str(o) for o in ordered]
+                return [str(o) for o in ordered], None
+
     mapped = [
         q[k]
         for k in ("A", "B", "C", "D", "optionA", "optionB", "optionC", "optionD")
         if k in q
     ]
-    return [str(o) for o in mapped]
+    return [str(o) for o in mapped], None
 
 
-def _extract_answer_index(q: dict, options: list[str]) -> int:
+def _extract_answer_index(q: dict, options: list[str], flag_idx: int | None, external_answer=None) -> int:
     opt_count = len(options)
     if opt_count == 0:
         return 0
+    if flag_idx is not None and 0 <= flag_idx < opt_count:
+        return flag_idx
 
-    raw = None
-    for k in (
-        "answer_index", "answerIndex", "correctIndex", "correct_index",
-        "correctAnswer", "correct_answer", "answerText", "answer_text",
-        "correctOption", "correct_option", "correct", "answer", "ans", "key",
-    ):
-        if k in q and q[k] is not None and str(q[k]).strip() != "":
-            raw = q[k]
-            break
+    raw = external_answer
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        for k in (
+            "answer_index", "answerIndex", "correctIndex", "correct_index",
+            "correctAnswer", "correct_answer", "answerText", "answer_text",
+            "correctOption", "correct_option", "correct", "answer", "ans", "key",
+        ):
+            if k in q and q[k] is not None and str(q[k]).strip() != "":
+                raw = q[k]
+                break
 
     if isinstance(raw, bool):
         return 0
@@ -161,11 +183,16 @@ def _extract_answer_index(q: dict, options: list[str]) -> int:
 
     if isinstance(raw, str):
         s = raw.strip()
-        norm_opts = [re.sub(r"\s+", " ", o.strip()).lower() for o in options]
-        norm_s = re.sub(r"\s+", " ", s).lower()
+        norm_opts = [_norm_compare(o) for o in options]
+        norm_s = _norm_compare(s)
 
         if norm_s in norm_opts:
             return norm_opts.index(norm_s)
+
+        # Partial containment match for minor punctuation/prefix differences
+        for i, no in enumerate(norm_opts):
+            if no and (no == norm_s or (len(norm_s) >= 3 and norm_s in no)):
+                return i
 
         letter_map = {"A": 0, "B": 1, "C": 2, "D": 3, "E": 4}
         upper_s = s.upper()
@@ -188,10 +215,21 @@ def _extract_answer_index(q: dict, options: list[str]) -> int:
     return 0
 
 
-def _normalize_question_obj(q: dict):
+def _lookup_external_answer(doc_data: dict, q_obj: dict, idx: int, doc_id: str):
+    ans_map = doc_data.get("answers") or doc_data.get("correct_answers") or doc_data.get("correctAnswers")
+    if isinstance(ans_map, list) and idx < len(ans_map):
+        return ans_map[idx]
+    if isinstance(ans_map, dict):
+        for key in (doc_id, str(idx), f"q{idx}", f"q{idx + 1}"):
+            if key in ans_map:
+                return ans_map[key]
+    return None
+
+
+def _normalize_question_obj(q: dict, external_answer=None):
     if not isinstance(q, dict):
         return None
-    options = _extract_options(q)
+    options, flag_idx = _extract_options_and_flag_index(q)
     if not options:
         return None
     q_text = _extract_question_text(q)
@@ -204,15 +242,17 @@ def _normalize_question_obj(q: dict):
     return {
         "question": q_text,
         "options": options,
-        "answer_index": _extract_answer_index(q, options),
+        "answer_index": _extract_answer_index(q, options, flag_idx, external_answer),
         "explanation": exp,
     }
 
 
-def _normalize_questions(doc_ref, raw_questions, check_subcollection: bool = True):
+def _normalize_questions(doc_ref, doc_data: dict, raw_questions, check_subcollection: bool = True):
     normalized = []
-    for q in raw_questions or []:
-        item = _normalize_question_obj(q)
+    for i, q in enumerate(raw_questions or []):
+        q_id = str(q.get("id") or "") if isinstance(q, dict) else ""
+        ext_ans = _lookup_external_answer(doc_data, q if isinstance(q, dict) else {}, i, q_id)
+        item = _normalize_question_obj(q, ext_ans)
         if item:
             normalized.append(item)
 
@@ -221,8 +261,10 @@ def _normalize_questions(doc_ref, raw_questions, check_subcollection: bool = Tru
 
     try:
         sub_docs = list(doc_ref.collection("questions").limit(200).stream())
-        for sd in sub_docs:
-            item = _normalize_question_obj(sd.to_dict() or {})
+        for i, sd in enumerate(sub_docs):
+            sd_data = sd.to_dict() or {}
+            ext_ans = _lookup_external_answer(doc_data, sd_data, i, sd.id)
+            item = _normalize_question_obj(sd_data, ext_ans)
             if item:
                 normalized.append(item)
     except Exception:
@@ -570,7 +612,7 @@ def api_quiz_test(test_id: str):
             return jsonify({"error": "Test not found"}), 404
         data = doc.to_dict() or {}
         raw_q = data.get("questions") or data.get("items") or data.get("mcqs") or []
-        questions = _normalize_questions(doc.reference, raw_q, check_subcollection=True)
+        questions = _normalize_questions(doc.reference, data, raw_q, check_subcollection=True)
         payload = {
             "id": doc.id,
             "title": str(data.get("title") or data.get("name") or doc.id),
