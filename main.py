@@ -160,10 +160,10 @@ def _extract_options_and_flag_index(q: dict) -> tuple[list[str], int | None]:
 
 def _extract_answer_index(
     q: dict, options: list[str], flag_idx: int | None, external_answer=None
-) -> int | None:
+) -> int:
     opt_count = len(options)
     if opt_count == 0:
-        return None
+        return 0
     if flag_idx is not None and 0 <= flag_idx < opt_count:
         return flag_idx
 
@@ -178,21 +178,15 @@ def _extract_answer_index(
                 raw = q[k]
                 break
 
-    if raw is None or isinstance(raw, bool):
-        return None
+    if isinstance(raw, bool) or raw is None:
+        return 0
 
-    # Value-first matching for strings so numeric options like "1"-"4" match by text first.
     if isinstance(raw, str):
         s = raw.strip()
         norm_opts = [_norm_compare(o) for o in options]
         norm_s = _norm_compare(s)
-
         if norm_s in norm_opts:
             return norm_opts.index(norm_s)
-
-        for i, no in enumerate(norm_opts):
-            if no and len(norm_s) >= 3 and norm_s in no:
-                return i
 
         letter_map = {"A": 0, "B": 1, "C": 2, "D": 3, "E": 4}
         upper_s = s.upper()
@@ -211,7 +205,11 @@ def _extract_answer_index(
                 return idx
             if 1 <= idx <= opt_count:
                 return idx - 1
-        return None
+
+        for i, no in enumerate(norm_opts):
+            if no and len(norm_s) >= 4 and norm_s in no:
+                return i
+        return 0
 
     if isinstance(raw, (int, float)):
         idx = int(raw)
@@ -219,9 +217,7 @@ def _extract_answer_index(
             return idx
         if 1 <= idx <= opt_count:
             return idx - 1
-        return None
-
-    return None
+    return 0
 
 
 def _lookup_external_answer(doc_data: dict, idx: int, doc_id: str):
@@ -252,11 +248,18 @@ def _normalize_question_obj(q: dict, external_answer=None):
         if isinstance(val, str) and val.strip():
             exp = val.strip()
             break
+    day_label = ""
+    for k in ("day", "date", "source_date", "quiz_day", "label"):
+        val = q.get(k)
+        if isinstance(val, str) and val.strip():
+            day_label = val.strip()
+            break
     return {
         "question": q_text,
         "options": options,
         "answer_index": _extract_answer_index(q, options, flag_idx, external_answer),
         "explanation": exp,
+        "day": day_label,
     }
 
 
@@ -563,7 +566,7 @@ def api_quiz_tests():
                 "id": doc.id,
                 "title": title,
                 "question_count": q_count,
-                "duration_sec": int(data.get("duration_sec") or max(60, q_count * 45)),
+                "duration_sec": int(data.get("duration_sec") or max(60, q_count * 30)),
                 "_sort": _parse_sort_key(title),
                 "_doc": doc,
             })
@@ -582,7 +585,7 @@ def api_quiz_tests():
                 if item["question_count"] == 0 and item["id"] in sub_map:
                     cnt = sub_map[item["id"]]
                     item["question_count"] = cnt
-                    item["duration_sec"] = max(60, cnt * 45)
+                    item["duration_sec"] = max(60, cnt * 30)
 
         entries.sort(key=lambda t: t["_sort"], reverse=True)
         tests = [
@@ -629,7 +632,7 @@ def api_quiz_test(test_id: str):
         payload = {
             "id": doc.id,
             "title": str(data.get("title") or data.get("name") or doc.id),
-            "duration_sec": int(data.get("duration_sec") or max(60, len(questions) * 45)),
+            "duration_sec": max(30, len(questions) * 30),
             "questions": questions,
         }
         if questions:
@@ -645,7 +648,7 @@ def api_quiz_test(test_id: str):
 
 
 # ============================================================
-# QUIZ WEB APP (EDITORIAL UI, NO GOOGLE LOGIN, NO MONTHLY)
+# QUIZ WEB APP (ANDROID PARITY, NO GOOGLE LOGIN, NO MONTHLY)
 # ============================================================
 
 @app.route("/quiz")
@@ -669,75 +672,84 @@ def quiz_app(test_id=None):
 body{{
   margin:0; background:var(--bg); color:var(--ink);
   font-family:"Noto Sans Malayalam","Manjari",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-  line-height:1.6; padding:88px 14px 40px;
+  line-height:1.6; padding:96px 14px 48px;
 }}
 .wrap{{max-width:860px;margin:0 auto}}
 .topbar{{
   position:fixed; top:10px; left:14px; right:14px; max-width:860px; margin:0 auto; z-index:20;
-  display:flex; align-items:center; justify-content:space-between; gap:12px;
-  background:rgba(255,255,255,.96); backdrop-filter:blur(8px);
+  display:flex; align-items:center; justify-content:space-between; gap:10px;
+  background:rgba(255,255,255,.97); backdrop-filter:blur(8px);
   border:1px solid var(--line); border-radius:16px; padding:12px 16px;
   box-shadow:0 6px 20px rgba(15,23,42,.08);
 }}
-.brand-wrap{{display:flex;align-items:center;gap:12px;min-width:0}}
-.brand-title{{margin:0;font-size:18px;font-weight:800;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.brand-wrap{{display:flex;align-items:center;gap:10px;min-width:0}}
+.brand-title{{margin:0;font-size:17px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
 .pill{{
   background:#eff6ff; color:var(--brand); border:1px solid #bfdbfe;
   padding:5px 10px; border-radius:999px; font-size:12px; font-weight:800; font-variant-numeric:tabular-nums;
 }}
 .btn{{
-  border:1px solid transparent; border-radius:11px; padding:9px 14px;
+  border:1px solid transparent; border-radius:11px; padding:8px 13px;
   font-weight:700; font-size:14px; cursor:pointer; text-decoration:none;
   display:inline-flex; align-items:center; justify-content:center; gap:6px;
 }}
 .btn-ghost{{background:#f8fafc;color:var(--ink);border-color:var(--line)}}
 .btn-primary{{background:var(--brand);color:var(--brand-ink)}}
 .btn-success{{background:var(--ok);color:#fff}}
+.btn-danger{{background:var(--bad-bg);color:var(--bad);border-color:#fecaca}}
 .btn:disabled{{opacity:.45;cursor:not-allowed}}
 .panel{{
   background:var(--surface); border:1px solid var(--line); border-radius:18px;
   padding:20px; box-shadow:0 6px 24px rgba(15,23,42,.05);
 }}
-.toolbar{{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:16px}}
-.search{{flex:1;min-width:220px;padding:10px 14px;border:1px solid var(--line);border-radius:12px;font-size:14px;background:#f8fafc;color:var(--ink)}}
-.stats-strip{{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}}
+.toolbar{{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:16px}}
+.search{{flex:1;min-width:220px;padding:10px 14px;border:1px solid var(--line);border-radius:12px;font-size:14px;background:#f8fafc}}
+.stats-strip{{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}}
 .stat{{background:#f8fafc;border:1px solid var(--line);border-radius:12px;padding:10px 14px;font-size:13px;color:var(--muted)}}
 .stat strong{{color:var(--ink);font-size:15px}}
-.test-grid{{display:grid;gap:10px}}
 .test-card{{
   display:flex;align-items:center;justify-content:space-between;gap:14px;
-  padding:15px 18px;border:1px solid var(--line);border-radius:14px;background:#fff;
+  padding:15px 18px;border:1px solid var(--line);border-radius:14px;background:#fff;margin-bottom:10px;
 }}
-.test-title{{font-size:16px;font-weight:800;margin-bottom:3px}}
-.test-meta{{font-size:13px;color:var(--muted)}}
-.q-meta-row{{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;flex-wrap:wrap}}
-.progress{{height:7px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-bottom:18px}}
+.q-head{{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap}}
+.actions-bar{{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}}
+.progress{{height:7px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-bottom:16px}}
 .progress > div{{height:100%;background:var(--brand);transition:width .2s}}
-.q-text{{font-size:19px;font-weight:700;line-height:1.7;margin-bottom:16px;color:var(--ink)}}
+.q-text{{font-size:19px;font-weight:700;line-height:1.7;margin-bottom:16px}}
 .opt{{
   display:flex;align-items:flex-start;gap:10px;width:100%;text-align:left;
   padding:13px 15px;margin-bottom:9px;border:1.5px solid var(--line);
   border-radius:13px;background:#fff;font-size:15px;line-height:1.5;cursor:pointer;
 }}
-.opt:hover{{border-color:#93c5fd}}
-.opt.selected{{border-color:var(--brand);background:#eff6ff}}
+.opt:disabled{{cursor:default}}
 .opt.correct{{border-color:var(--ok);background:var(--ok-bg);color:var(--ok);font-weight:700}}
 .opt.wrong{{border-color:var(--bad);background:var(--bad-bg);color:var(--bad)}}
 .opt-key{{
   min-width:24px;height:24px;border-radius:7px;background:#f1f5f9;
-  color:var(--muted);font-size:12px;font-weight:800;display:inline-flex;
-  align-items:center;justify-content:center;margin-top:1px;
+  color:var(--muted);font-size:12px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;
 }}
 .exp{{margin-top:12px;padding:12px 14px;border-radius:12px;background:#f8fafc;border-left:4px solid var(--brand);font-size:14px}}
-.palette{{display:flex;flex-wrap:wrap;gap:6px;margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}}
-.dot{{width:32px;height:32px;border-radius:8px;border:1px solid var(--line);background:#fff;font-size:12px;font-weight:700;cursor:pointer}}
-.dot.done{{background:#dbeafe;border-color:#93c5fd;color:var(--brand)}}
-.dot.active{{background:var(--brand);color:#fff;border-color:var(--brand)}}
 .nav-row{{display:flex;gap:10px;margin-top:16px}}
 .nav-row .btn{{flex:1;padding:12px}}
+.palette{{display:flex;flex-wrap:wrap;gap:6px;margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}}
+.dot{{width:32px;height:32px;border-radius:8px;border:1px solid var(--line);background:#fff;font-size:12px;font-weight:700;cursor:pointer}}
+.dot.ok{{background:var(--ok-bg);border-color:#6ee7b7;color:var(--ok)}}
+.dot.bad{{background:var(--bad-bg);border-color:#fca5a5;color:var(--bad)}}
+.dot.active{{background:var(--brand);color:#fff;border-color:var(--brand)}}
 .score-hero{{text-align:center;padding:24px 16px;border:1px solid var(--line);border-radius:16px;background:#f8fafc;margin-bottom:18px}}
-.score-val{{font-size:42px;font-weight:900;color:var(--brand);line-height:1.1}}
-.review-card{{margin-bottom:12px}}
+.score-val{{font-size:40px;font-weight:900;color:var(--brand)}}
+.modal-bg{{
+  position:fixed;inset:0;background:rgba(15,23,42,.5);display:none;align-items:center;justify-content:center;padding:16px;z-index:50;
+}}
+.modal-bg.open{{display:flex}}
+.modal{{background:#fff;border-radius:16px;padding:20px;max-width:520px;width:100%;max-height:85vh;overflow:auto}}
+.chips{{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 14px}}
+.chip{{padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:#f8fafc;font-size:13px;cursor:pointer}}
+.chip.active{{background:#eff6ff;border-color:var(--brand);color:var(--brand);font-weight:700}}
+.toast{{
+  position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#0f172a;color:#fff;
+  padding:10px 16px;border-radius:999px;font-size:13px;font-weight:700;display:none;z-index:60;
+}}
 .muted{{color:var(--muted);font-size:14px}}
 </style>
 </head>
@@ -750,49 +762,121 @@ body{{
     </div>
     <div style="display:flex;align-items:center;gap:8px">
       <span id="timer" class="pill" style="display:none"></span>
-      <button id="backListBtn" class="btn btn-ghost" style="display:none" onclick="loadTestList()">All Sets</button>
+      <button id="jumpBtn" class="btn btn-ghost" style="display:none" onclick="openJumpModal()">Grid</button>
+      <button id="exitBtn" class="btn btn-danger" style="display:none" onclick="confirmExit()">Exit</button>
     </div>
   </div>
   <div id="app" class="panel">Loading quizzes...</div>
 </div>
+
+<div id="modalBg" class="modal-bg" onclick="if(event.target===this)closeModal()">
+  <div id="modalCard" class="modal"></div>
+</div>
+<div id="toast" class="toast"></div>
+
 <script>
 const INITIAL_TEST_ID = {initial_test_id};
 const tg = window.Telegram && window.Telegram.WebApp;
 if (tg) {{ tg.ready(); tg.expand(); }}
 
+const SAVED_KEY = "ca_saved_questions_v1";
+const ATTEMPTS_KEY = "ca_attempts_v1";
+const PINNED_TAIL_RE = /^(all of the above|none of the above|both a and b|neither a nor b|മുകളിലുള്ളവയെല്ലാം|ഇവയൊന്നുമല്ല)$/i;
+const REF_LETTER_RE = /\b(both|neither)\s+[a-d]\s+(and|nor)\s+[a-d]\b/i;
+
 let allTests = [];
-let currentTest = null;
-let answers = {{}};
-let qIndex = 0;
-let instantCheck = true;
+let session = null;
 let timerId = null;
 let remainingSec = 0;
+
+function toast(msg) {{
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.style.display = "block";
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => {{ el.style.display = "none"; }}, 2200);
+}}
+
+function readJson(key, fallback) {{
+  try {{ return JSON.parse(localStorage.getItem(key) || "null") ?? fallback; }}
+  catch (_) {{ return fallback; }}
+}}
+
+function writeJson(key, val) {{
+  try {{ localStorage.setItem(key, JSON.stringify(val)); }} catch (_) {{}}
+}}
+
+function stripSingleBracketClue(options) {{
+  const reBracket = /\s*[\[(][^)\]]*[A-Za-z][^)\]]*[\])]\s*$/;
+  const matches = options.map(o => reBracket.test(o));
+  if (matches.filter(Boolean).length === 1) {{
+    return options.map(o => o.replace(reBracket, "").trim());
+  }}
+  return options.slice();
+}}
+
+function smartShuffleOptions(rawOptions, correctIdx) {{
+  const base = stripSingleBracketClue(rawOptions || []);
+  const n = base.length;
+  if (n <= 1) return {{ options: base, correctIndex: 0 }};
+
+  const hasRefLetter = base.some(o => REF_LETTER_RE.test(o));
+  if (hasRefLetter) {{
+    return {{ options: base, correctIndex: Math.max(0, Math.min(n - 1, correctIdx ?? 0)) }};
+  }}
+
+  const pinned = [];
+  const movable = [];
+  base.forEach((text, i) => {{
+    const entry = {{ text, wasCorrect: i === correctIdx }};
+    if (PINNED_TAIL_RE.test(text.trim())) pinned.push(entry);
+    else movable.push(entry);
+  }});
+
+  for (let i = movable.length - 1; i > 0; i--) {{
+    const j = Math.floor(Math.random() * (i + 1));
+    [movable[i], movable[j]] = [movable[j], movable[i]];
+  }}
+
+  const combined = movable.concat(pinned);
+  const nextCorrect = Math.max(0, combined.findIndex(x => x.wasCorrect));
+  return {{ options: combined.map(x => x.text), correctIndex: nextCorrect }};
+}}
 
 function stopTimer() {{
   if (timerId) {{ clearInterval(timerId); timerId = null; }}
 }}
 
-function startTimer(sec) {{
+function startTimer(seconds) {{
   stopTimer();
-  remainingSec = sec || 0;
+  remainingSec = Math.max(0, seconds || 0);
   const el = document.getElementById("timer");
   el.style.display = remainingSec > 0 ? "inline-flex" : "none";
   function tick() {{
     const m = Math.floor(remainingSec / 60);
     const s = remainingSec % 60;
     el.textContent = `${{m}}:${{String(s).padStart(2, "0")}}`;
-    if (remainingSec <= 0) {{ stopTimer(); if (currentTest) submitQuiz(); return; }}
+    if (remainingSec <= 0) {{
+      stopTimer();
+      if (session && !session.isComplete) finishQuiz(true);
+      return;
+    }}
     remainingSec -= 1;
   }}
   tick();
   timerId = setInterval(tick, 1000);
 }}
 
+function setQuizChrome(active) {{
+  document.getElementById("jumpBtn").style.display = active ? "inline-flex" : "none";
+  document.getElementById("exitBtn").style.display = active ? "inline-flex" : "none";
+  if (!active) document.getElementById("timer").style.display = "none";
+}}
+
 async function loadTestList(refresh = false) {{
   stopTimer();
-  currentTest = null;
-  document.getElementById("timer").style.display = "none";
-  document.getElementById("backListBtn").style.display = "none";
+  session = null;
+  setQuizChrome(false);
   const appEl = document.getElementById("app");
   appEl.innerHTML = "<p class='muted'>Loading practice sets...</p>";
   try {{
@@ -800,154 +884,307 @@ async function loadTestList(refresh = false) {{
     const data = await res.json();
     allTests = data.tests || [];
     renderTestList("", data.error || "", data.collection || "");
-  }} catch (e) {{
+  }} catch (_) {{
     appEl.innerHTML = "<p class='muted'>Unable to load quizzes right now.</p>";
   }}
 }}
 
 function renderTestList(query, errorMsg = "", colName = "") {{
+  const attempts = readJson(ATTEMPTS_KEY, {{}});
+  const saved = readJson(SAVED_KEY, []);
   const q = (query || "").trim().toLowerCase();
   const filtered = q ? allTests.filter(t => t.title.toLowerCase().includes(q)) : allTests;
   const totalQ = allTests.reduce((acc, t) => acc + (t.question_count || 0), 0);
-  const appEl = document.getElementById("app");
 
-  const emptyNote = errorMsg
-    ? `<p class='muted'>Error: ${{escapeHtml(errorMsg)}}</p>`
-    : `<p class='muted'>No matching quiz sets${{colName ? " in " + escapeHtml(colName) : ""}}.</p>`;
-
-  const cards = filtered.length ? filtered.map(t => `
-    <div class="test-card">
-      <div>
-        <div class="test-title">${{escapeHtml(t.title)}}</div>
-        <div class="test-meta">${{t.question_count}} questions · ~${{Math.max(1, Math.round((t.duration_sec || 60) / 60))}} min</div>
+  const cards = filtered.length ? filtered.map(t => {{
+    const prev = attempts[t.id];
+    const badge = prev ? ` · Best: ${{prev.accuracy}}%` : "";
+    return `
+      <div class="test-card">
+        <div>
+          <div style="font-weight:800;font-size:16px">${{escapeHtml(t.title)}}</div>
+          <div class="muted">${{t.question_count}} questions · ${{Math.max(1, Math.round((t.question_count * 30) / 60))}} min${{badge}}</div>
+        </div>
+        <button class="btn btn-primary" onclick="startQuiz('${{encodeURIComponent(t.id)}}')">${{prev ? "Reattempt" : "Start"}}</button>
       </div>
-      <button class="btn btn-primary" onclick="openTest('${{encodeURIComponent(t.id)}}')">Start</button>
-    </div>
-  `).join("") : emptyNote;
+    `;
+  }}).join("") : `<p class='muted'>${{errorMsg ? "Error: " + escapeHtml(errorMsg) : "No matching quiz sets."}}</p>`;
 
-  appEl.innerHTML = `
+  document.getElementById("app").innerHTML = `
     <div class="stats-strip">
-      <div class="stat"><strong>${{allTests.length}}</strong> active sets</div>
-      <div class="stat"><strong>${{totalQ}}</strong> total questions</div>
+      <div class="stat"><strong>${{allTests.length}}</strong> sets</div>
+      <div class="stat"><strong>${{totalQ}}</strong> questions</div>
+      <div class="stat"><strong>${{saved.length}}</strong> saved</div>
     </div>
     <div class="toolbar">
-      <input id="searchInput" class="search" type="search" placeholder="Search by date or topic (e.g. Dec 15)..." value="${{escapeHtml(query)}}">
+      <input id="searchInput" class="search" type="search" placeholder="Search quiz set..." value="${{escapeHtml(query)}}">
       <button class="btn btn-ghost" onclick="loadTestList(true)">Refresh</button>
+      <button class="btn btn-ghost" onclick="openSavedModal()">Saved</button>
     </div>
-    <div class="test-grid">${{cards}}</div>
+    <div>${{cards}}</div>
   `;
-
   const input = document.getElementById("searchInput");
   input.addEventListener("input", () => renderTestList(input.value, errorMsg, colName));
 }}
 
-async function openTest(encodedId) {{
+async function startQuiz(encodedId) {{
   const testId = decodeURIComponent(encodedId);
+  const cacheKey = "ca_quiz_cache_" + testId;
+  const cached = readJson(cacheKey, null);
   const appEl = document.getElementById("app");
-  document.getElementById("backListBtn").style.display = "inline-flex";
-  appEl.innerHTML = "<p class='muted'>Loading questions...</p>";
-  try {{
+  appEl.innerHTML = "<p class='muted'>Loading quiz...</p>";
+
+  let payload = cached;
+  if (!payload || !payload.questions || !payload.questions.length) {{
     const res = await fetch(`/api/quiz/test/${{encodeURIComponent(testId)}}`);
-    if (!res.ok) {{ appEl.innerHTML = "<p class='muted'>Quiz set not found.</p>"; return; }}
-    currentTest = await res.json();
-    answers = {{}};
-    qIndex = 0;
-    startTimer(currentTest.duration_sec || 300);
-    renderQuestion();
-  }} catch (e) {{
-    appEl.innerHTML = "<p class='muted'>Failed to load quiz set.</p>";
+    if (!res.ok) {{ appEl.innerHTML = "<p class='muted'>Quiz not found.</p>"; return; }}
+    payload = await res.json();
+    if (payload.questions && payload.questions.length) writeJson(cacheKey, payload);
   }}
+
+  const qs = payload.questions || [];
+  if (!qs.length) {{ appEl.innerHTML = "<p class='muted'>No questions found for this quiz.</p>"; return; }}
+
+  const attempts = readJson(ATTEMPTS_KEY, {{}});
+  const prepared = qs.map((q, idx) => {{
+    const shuf = smartShuffleOptions(q.options || [], q.answer_index ?? 0);
+    return {{
+      id: `${{testId}}_${{idx}}`,
+      question: q.question || "",
+      options: shuf.options,
+      correctOptionIndex: shuf.correctIndex,
+      explanation: q.explanation || "",
+      day: q.day || payload.title || "",
+    }};
+  }});
+
+  session = {{
+    testId,
+    title: payload.title || testId,
+    isReattempt: Boolean(attempts[testId]),
+    questions: prepared,
+    questionResults: new Array(prepared.length).fill(null),
+    currentIndex: 0,
+    isComplete: false,
+    timeExpired: false,
+  }};
+
+  setQuizChrome(true);
+  startTimer(prepared.length * 30);
+  renderQuestion();
 }}
 
 function renderQuestion() {{
-  const qs = currentTest.questions || [];
-  const appEl = document.getElementById("app");
-  if (!qs.length) {{
-    appEl.innerHTML = "<p class='muted'>This set has no questions stored in a readable format.</p>";
-    return;
-  }}
-  const q = qs[qIndex];
-  const promptText = q.question || "(Question text missing in Firestore document)";
-  const picked = answers[qIndex];
-  const keyIdx = Number.isInteger(q.answer_index) ? q.answer_index : null;
-  const pct = Math.round(((qIndex + 1) / qs.length) * 100);
+  const q = session.questions[session.currentIndex];
+  const saved = readJson(SAVED_KEY, []);
+  const isSaved = saved.some(x => x.id === q.id);
+  const res = session.questionResults[session.currentIndex];
+  const isAnswered = res !== null;
   const letters = ["A", "B", "C", "D", "E"];
+  const pct = Math.round(((session.currentIndex + 1) / session.questions.length) * 100);
 
   const optsHtml = q.options.map((opt, idx) => {{
     let cls = "opt";
-    if (instantCheck && picked !== undefined) {{
-      if (keyIdx !== null && idx === keyIdx) cls += " correct";
-      else if (idx === picked) cls += " wrong";
-    }} else if (picked === idx) {{
-      cls += " selected";
+    if (isAnswered) {{
+      if (idx === q.correctOptionIndex) cls += " correct";
+      else if (idx === res.selectedIndex && !res.isCorrect) cls += " wrong";
     }}
-    return `<button class="${{cls}}" onclick="pickOption(${{idx}})"><span class="opt-key">${{letters[idx] || idx + 1}}</span><span>${{escapeHtml(opt)}}</span></button>`;
+    return `<button class="${{cls}}" ${{isAnswered ? "disabled" : ""}} onclick="selectOption(${{idx}})">
+      <span class="opt-key">${{letters[idx] || idx + 1}}</span><span>${{escapeHtml(opt)}}</span>
+    </button>`;
   }}).join("");
 
-  const expHtml = (instantCheck && picked !== undefined && q.explanation)
-    ? `<div class="exp">${{escapeHtml(q.explanation)}}</div>` : "";
+  const expHtml = isAnswered && q.explanation
+    ? `<div class="exp"><strong>Explanation:</strong> ${{escapeHtml(q.explanation)}}</div>` : "";
 
-  const dots = qs.map((_, i) => {{
-    let cls = "dot";
-    if (i === qIndex) cls += " active";
-    else if (answers[i] !== undefined) cls += " done";
-    return `<button class="${{cls}}" onclick="jumpQ(${{i}})">${{i + 1}}</button>`;
-  }}).join("");
-
-  appEl.innerHTML = `
-    <div class="q-meta-row">
-      <span class="pill">${{escapeHtml(currentTest.title)}}</span>
-      <label class="muted" style="display:flex;align-items:center;gap:6px;cursor:pointer">
-        <input type="checkbox" ${{instantCheck ? "checked" : ""}} onchange="toggleInstant(this.checked)"> Instant answer check
-      </label>
+  document.getElementById("app").innerHTML = `
+    <div class="q-head">
+      <span class="pill">${{escapeHtml(session.title)}}</span>
+      <span class="pill">${{session.currentIndex + 1}} / ${{session.questions.length}}</span>
+    </div>
+    <div class="actions-bar">
+      <button class="btn btn-ghost" onclick="copyQuestion()">Copy Question</button>
+      <button class="btn btn-ghost" onclick="toggleSave()">${{isSaved ? "Saved" : "Save"}}</button>
+      <button class="btn btn-ghost" onclick="openReportModal()">Report</button>
     </div>
     <div class="progress"><div style="width:${{pct}}%"></div></div>
-    <div class="q-text">${{qIndex + 1}}. ${{escapeHtml(promptText)}}</div>
+    <div class="q-text">${{session.currentIndex + 1}}. ${{escapeHtml(q.question)}}</div>
     <div>${{optsHtml}}</div>
     ${{expHtml}}
     <div class="nav-row">
-      <button class="btn btn-ghost" onclick="prevQ()" ${{qIndex === 0 ? "disabled" : ""}}>Previous</button>
-      ${{qIndex < qs.length - 1
-        ? `<button class="btn btn-primary" onclick="nextQ()">Next</button>`
-        : `<button class="btn btn-success" onclick="submitQuiz()">Finish &amp; Score</button>`}}
+      <button class="btn btn-ghost" onclick="previousQuestion()" ${{session.currentIndex === 0 ? "disabled" : ""}}>Previous</button>
+      <button class="btn btn-primary" onclick="nextQuestion()">${{session.currentIndex === session.questions.length - 1 ? "Finish" : "Next"}}</button>
     </div>
-    <div class="palette">${{dots}}</div>
   `;
 }}
 
-function toggleInstant(v) {{ instantCheck = v; renderQuestion(); }}
-function pickOption(idx) {{ answers[qIndex] = idx; renderQuestion(); }}
-function jumpQ(i) {{ qIndex = i; renderQuestion(); }}
-function prevQ() {{ if (qIndex > 0) {{ qIndex -= 1; renderQuestion(); }} }}
-function nextQ() {{ if (qIndex < currentTest.questions.length - 1) {{ qIndex += 1; renderQuestion(); }} }}
+function selectOption(idx) {{
+  const res = session.questionResults[session.currentIndex];
+  if (res !== null) return;
+  const q = session.questions[session.currentIndex];
+  session.questionResults[session.currentIndex] = {{
+    selectedIndex: idx,
+    isCorrect: idx === q.correctOptionIndex,
+    unanswered: false,
+  }};
+  renderQuestion();
+}}
 
-function submitQuiz() {{
+function nextQuestion() {{
+  if (session.currentIndex >= session.questions.length - 1) {{ finishQuiz(false); return; }}
+  session.currentIndex += 1;
+  renderQuestion();
+}}
+
+function previousQuestion() {{
+  if (session.currentIndex > 0) {{ session.currentIndex -= 1; renderQuestion(); }}
+}}
+
+function jumpToQuestion(idx) {{
+  closeModal();
+  session.currentIndex = idx;
+  renderQuestion();
+}}
+
+function copyQuestion() {{
+  const q = session.questions[session.currentIndex];
+  navigator.clipboard?.writeText(q.question || "");
+  toast("Question copied");
+}}
+
+function toggleSave() {{
+  const q = session.questions[session.currentIndex];
+  const saved = readJson(SAVED_KEY, []);
+  const idx = saved.findIndex(x => x.id === q.id);
+  if (idx >= 0) {{ saved.splice(idx, 1); toast("Removed from saved"); }}
+  else {{ saved.unshift({{ id: q.id, day: q.day, title: session.title, question: q.question, options: q.options, correctOptionIndex: q.correctOptionIndex }}); toast("Question saved"); }}
+  writeJson(SAVED_KEY, saved);
+  renderQuestion();
+}}
+
+function openSavedModal() {{
+  const saved = readJson(SAVED_KEY, []);
+  const items = saved.length ? saved.map(s => `
+    <div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:8px">
+      <div class="muted">${{escapeHtml(s.title || s.day || "")}}</div>
+      <div style="font-weight:700">${{escapeHtml(s.question)}}</div>
+      <div style="color:var(--ok);font-size:13px;margin-top:4px">Answer: ${{escapeHtml((s.options || [])[s.correctOptionIndex] || "")}}</div>
+    </div>
+  `).join("") : "<p class='muted'>No saved questions yet.</p>";
+  openModal(`<h3>Saved Questions</h3>${{items}}<button class="btn btn-ghost" onclick="closeModal()">Close</button>`);
+}}
+
+function openReportModal() {{
+  const q = session.questions[session.currentIndex];
+  const reasons = ["Wrong answer", "Typo in Malayalam", "Unclear options", "Missing explanation"];
+  const chips = reasons.map((r, i) => `<button type="button" class="chip ${{i===0?'active':''}}" onclick="selectChip(this)">${{r}}</button>`).join("");
+  openModal(`
+    <h3>Report Question</h3>
+    <div class="muted">${{escapeHtml(session.title)}} · Q${{session.currentIndex + 1}}</div>
+    <div class="chips" id="reportChips">${{chips}}</div>
+    <textarea id="reportNote" class="search" style="width:100%;min-height:70px" placeholder="Optional note..."></textarea>
+    <div style="display:flex;gap:8px;margin-top:12px">
+      <button class="btn btn-primary" onclick="sendReport()">Copy &amp; Open Telegram</button>
+      <button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+    </div>
+  `);
+}}
+
+function selectChip(el) {{
+  document.querySelectorAll("#reportChips .chip").forEach(c => c.classList.remove("active"));
+  el.classList.add("active");
+}}
+
+function sendReport() {{
+  const q = session.questions[session.currentIndex];
+  const reason = document.querySelector("#reportChips .chip.active")?.textContent || "Issue";
+  const note = document.getElementById("reportNote")?.value || "";
+  const text = [
+    `Quiz: ${{session.title}}`,
+    `Day: ${{q.day || "-"}}`,
+    `Reason: ${{reason}}`,
+    `Q: ${{q.question}}`,
+    `Options: ${{q.options.join(" | ")}}`,
+    `Marked: ${{q.options[q.correctOptionIndex] || ""}}`,
+    note ? `Note: ${{note}}` : "",
+  ].filter(Boolean).join("\n");
+  navigator.clipboard?.writeText(text);
+  closeModal();
+  toast("Report copied — opening Telegram");
+  window.open("https://t.me/Altruist786", "_blank", "noopener");
+}}
+
+function openJumpModal() {{
+  const dots = session.questions.map((r, i) => {{
+    const st = session.questionResults[i];
+    const cls = i === session.currentIndex ? "active" : (st ? (st.isCorrect ? "ok" : "bad") : "");
+    return `<button class="dot ${{cls}}" onclick="jumpToQuestion(${{i}})">${{i + 1}}</button>`;
+  }}).join("");
+  openModal(`
+    <h3>Jump to Question</h3>
+    <div class="palette" style="border:0;padding:0;margin:0 0 14px">${{dots}}</div>
+    <div style="display:flex;gap:8px">
+      <button class="btn btn-success" onclick="closeModal();finishQuiz(false)">Finish Now</button>
+      <button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+    </div>
+  `);
+}}
+
+function confirmExit() {{
+  openModal(`
+    <h3>Exit Quiz?</h3>
+    <p class="muted">Timer will stop and current progress will be cleared.</p>
+    <div style="display:flex;gap:8px;margin-top:12px">
+      <button class="btn btn-danger" onclick="closeModal();loadTestList()">Exit</button>
+      <button class="btn btn-ghost" onclick="closeModal()">Stay</button>
+    </div>
+  `);
+}}
+
+function finishQuiz(timeExpired) {{
   stopTimer();
-  const qs = currentTest.questions || [];
-  let correct = 0;
-  const reviewHtml = qs.map((q, i) => {{
-    const picked = answers[i];
-    const keyIdx = Number.isInteger(q.answer_index) ? q.answer_index : null;
-    const isRight = keyIdx !== null && picked === keyIdx;
-    if (isRight) correct += 1;
+  session.isComplete = true;
+  session.timeExpired = timeExpired;
+  setQuizChrome(false);
+
+  let correctCount = 0;
+  session.questionResults = session.questions.map((q, i) => {{
+    const prev = session.questionResults[i];
+    if (!prev) return {{ selectedIndex: -1, isCorrect: false, unanswered: true }};
+    if (prev.isCorrect) correctCount += 1;
+    return prev;
+  }});
+
+  const total = session.questions.length;
+  const accuracy = total ? (correctCount / total) * 100 : 0;
+  const stars = accuracy >= 90 ? 3 : accuracy >= 60 ? 2 : accuracy >= 40 ? 1 : 0;
+  const points = correctCount * 10;
+
+  if (!session.isReattempt) {{
+    const attempts = readJson(ATTEMPTS_KEY, {{}});
+    attempts[session.testId] = {{ correctCount, total, accuracy: Math.round(accuracy), stars, points }};
+    writeJson(ATTEMPTS_KEY, attempts);
+  }}
+
+  const reviewHtml = session.questions.map((q, i) => {{
+    const r = session.questionResults[i];
     const opts = q.options.map((opt, idx) => {{
       let cls = "opt";
-      if (keyIdx !== null && idx === keyIdx) cls += " correct";
-      else if (idx === picked) cls += " wrong";
+      if (idx === q.correctOptionIndex) cls += " correct";
+      else if (!r.unanswered && idx === r.selectedIndex) cls += " wrong";
       return `<div class="${{cls}}">${{escapeHtml(opt)}}</div>`;
     }}).join("");
     const exp = q.explanation ? `<div class="exp">${{escapeHtml(q.explanation)}}</div>` : "";
-    return `<div class="panel review-card"><div class="q-text">${{i + 1}}. ${{escapeHtml(q.question || "")}}</div>${{opts}}${{exp}}</div>`;
+    return `<div class="panel" style="margin-bottom:12px"><div class="q-text">${{i + 1}}. ${{escapeHtml(q.question)}}</div>${{opts}}${{exp}}</div>`;
   }}).join("");
 
-  const acc = qs.length ? Math.round((correct / qs.length) * 100) : 0;
   document.getElementById("app").innerHTML = `
     <div class="score-hero">
-      <div class="muted">${{escapeHtml(currentTest.title)}}</div>
-      <div class="score-val">${{correct}} / ${{qs.length}}</div>
-      <div class="muted" style="margin-top:6px">Accuracy: ${{acc}}%</div>
-      <div style="margin-top:16px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
-        <button class="btn btn-primary" onclick="openTest('${{encodeURIComponent(currentTest.id)}}')">Retry Set</button>
+      <div class="muted">${{escapeHtml(session.title)}}${{timeExpired ? " · Time up" : ""}}</div>
+      <div class="score-val">${{correctCount}} / ${{total}}</div>
+      <div class="muted" style="margin-top:6px">Accuracy: ${{accuracy.toFixed(1)}}% · Stars: ${{"★".repeat(stars) + "☆".repeat(3 - stars)}} · Points: ${{points}}</div>
+      <div style="margin-top:14px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+        <button class="btn btn-primary" onclick="startQuiz('${{encodeURIComponent(session.testId)}}')">Reattempt</button>
         <button class="btn btn-ghost" onclick="loadTestList()">All Sets</button>
       </div>
     </div>
@@ -955,29 +1192,17 @@ function submitQuiz() {{
   `;
 }}
 
+function openModal(htmlStr) {{
+  document.getElementById("modalCard").innerHTML = htmlStr;
+  document.getElementById("modalBg").classList.add("open");
+}}
+function closeModal() {{ document.getElementById("modalBg").classList.remove("open"); }}
 function escapeHtml(str) {{
-  return String(str || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+  return String(str || "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
 }}
 
-document.addEventListener("keydown", function (e) {{
-  if (!currentTest || document.activeElement.tagName === "INPUT") return;
-  if (e.key === "ArrowRight") nextQ();
-  else if (e.key === "ArrowLeft") prevQ();
-  else if (["1","2","3","4"].includes(e.key)) {{
-    const idx = Number(e.key) - 1;
-    if (idx < (currentTest.questions[qIndex]?.options.length || 0)) pickOption(idx);
-  }}
-}});
-
-if (INITIAL_TEST_ID) {{
-  openTest(encodeURIComponent(INITIAL_TEST_ID));
-}} else {{
-  loadTestList();
-}}
+if (INITIAL_TEST_ID) startQuiz(encodeURIComponent(INITIAL_TEST_ID));
+else loadTestList();
 </script>
 </body>
 </html>"""
