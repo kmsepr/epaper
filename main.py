@@ -520,7 +520,7 @@ def telegram_webhook():
 
 
 # ============================================================
-# QUIZ API (CACHED + SUBCOLLECTION COUNT, NO GOOGLE/MONTHLY)
+# QUIZ API (CACHED + BOUNDED SUBCOLLECTION COUNT)
 # ============================================================
 
 @app.route("/api/quiz/tests")
@@ -568,15 +568,14 @@ def api_quiz_tests():
                 "question_count": q_count,
                 "duration_sec": int(data.get("duration_sec") or max(60, q_count * 30)),
                 "_sort": _parse_sort_key(title),
-                "_doc": doc,
             })
 
         if need_sub_count:
             sub_map = {}
-            with ThreadPoolExecutor(max_workers=8) as pool:
+            with ThreadPoolExecutor(max_workers=4) as pool:
                 futures = {
                     pool.submit(_count_subcollection_questions, d.reference): d.id
-                    for d in need_sub_count[:100]
+                    for d in need_sub_count[:20]
                 }
                 for fut, doc_id in futures.items():
                     sub_map[doc_id] = fut.result()
@@ -782,7 +781,7 @@ if (tg) {{ tg.ready(); tg.expand(); }}
 const SAVED_KEY = "ca_saved_questions_v1";
 const ATTEMPTS_KEY = "ca_attempts_v1";
 const PINNED_TAIL_RE = /^(all of the above|none of the above|both a and b|neither a nor b|മുകളിലുള്ളവയെല്ലാം|ഇവയൊന്നുമല്ല)$/i;
-const REF_LETTER_RE = /\b(both|neither)\s+[a-d]\s+(and|nor)\s+[a-d]\b/i;
+const REF_LETTER_RE = /\\b(both|neither)\\s+[a-d]\\s+(and|nor)\\s+[a-d]\\b/i;
 
 let allTests = [];
 let session = null;
@@ -806,8 +805,18 @@ function writeJson(key, val) {{
   try {{ localStorage.setItem(key, JSON.stringify(val)); }} catch (_) {{}}
 }}
 
+async function fetchWithTimeout(url, timeoutMs = 9000) {{
+  const ctrl = new AbortController();
+  const id = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {{
+    return await fetch(url, {{ signal: ctrl.signal }});
+  }} finally {{
+    clearTimeout(id);
+  }}
+}}
+
 function stripSingleBracketClue(options) {{
-  const reBracket = /\s*[\[(][^)\]]*[A-Za-z][^)\]]*[\])]\s*$/;
+  const reBracket = /\\s*[\\[(][^)\\]]*[A-Za-z][^)\\]]*[\\])]$\\s*/;
   const matches = options.map(o => reBracket.test(o));
   if (matches.filter(Boolean).length === 1) {{
     return options.map(o => o.replace(reBracket, "").trim());
@@ -880,12 +889,15 @@ async function loadTestList(refresh = false) {{
   const appEl = document.getElementById("app");
   appEl.innerHTML = "<p class='muted'>Loading practice sets...</p>";
   try {{
-    const res = await fetch("/api/quiz/tests" + (refresh ? "?refresh=1" : ""));
+    const res = await fetchWithTimeout("/api/quiz/tests" + (refresh ? "?refresh=1" : ""), 9000);
     const data = await res.json();
     allTests = data.tests || [];
     renderTestList("", data.error || "", data.collection || "");
-  }} catch (_) {{
-    appEl.innerHTML = "<p class='muted'>Unable to load quizzes right now.</p>";
+  }} catch (err) {{
+    const msg = err && err.name === "AbortError"
+      ? "Server took too long to respond (cold start)."
+      : "Unable to load quizzes right now.";
+    appEl.innerHTML = `<p class='muted'>${{escapeHtml(msg)}}</p><button class="btn btn-primary" onclick="loadTestList(true)">Retry</button>`;
   }}
 }}
 
@@ -934,44 +946,48 @@ async function startQuiz(encodedId) {{
   const appEl = document.getElementById("app");
   appEl.innerHTML = "<p class='muted'>Loading quiz...</p>";
 
-  let payload = cached;
-  if (!payload || !payload.questions || !payload.questions.length) {{
-    const res = await fetch(`/api/quiz/test/${{encodeURIComponent(testId)}}`);
-    if (!res.ok) {{ appEl.innerHTML = "<p class='muted'>Quiz not found.</p>"; return; }}
-    payload = await res.json();
-    if (payload.questions && payload.questions.length) writeJson(cacheKey, payload);
-  }}
+  try {{
+    let payload = cached;
+    if (!payload || !payload.questions || !payload.questions.length) {{
+      const res = await fetchWithTimeout(`/api/quiz/test/${{encodeURIComponent(testId)}}`, 9000);
+      if (!res.ok) {{ appEl.innerHTML = "<p class='muted'>Quiz not found.</p>"; return; }}
+      payload = await res.json();
+      if (payload.questions && payload.questions.length) writeJson(cacheKey, payload);
+    }}
 
-  const qs = payload.questions || [];
-  if (!qs.length) {{ appEl.innerHTML = "<p class='muted'>No questions found for this quiz.</p>"; return; }}
+    const qs = payload.questions || [];
+    if (!qs.length) {{ appEl.innerHTML = "<p class='muted'>No questions found for this quiz.</p>"; return; }}
 
-  const attempts = readJson(ATTEMPTS_KEY, {{}});
-  const prepared = qs.map((q, idx) => {{
-    const shuf = smartShuffleOptions(q.options || [], q.answer_index ?? 0);
-    return {{
-      id: `${{testId}}_${{idx}}`,
-      question: q.question || "",
-      options: shuf.options,
-      correctOptionIndex: shuf.correctIndex,
-      explanation: q.explanation || "",
-      day: q.day || payload.title || "",
+    const attempts = readJson(ATTEMPTS_KEY, {{}});
+    const prepared = qs.map((q, idx) => {{
+      const shuf = smartShuffleOptions(q.options || [], q.answer_index ?? 0);
+      return {{
+        id: `${{testId}}_${{idx}}`,
+        question: q.question || "",
+        options: shuf.options,
+        correctOptionIndex: shuf.correctIndex,
+        explanation: q.explanation || "",
+        day: q.day || payload.title || "",
+      }};
+    }});
+
+    session = {{
+      testId,
+      title: payload.title || testId,
+      isReattempt: Boolean(attempts[testId]),
+      questions: prepared,
+      questionResults: new Array(prepared.length).fill(null),
+      currentIndex: 0,
+      isComplete: false,
+      timeExpired: false,
     }};
-  }});
 
-  session = {{
-    testId,
-    title: payload.title || testId,
-    isReattempt: Boolean(attempts[testId]),
-    questions: prepared,
-    questionResults: new Array(prepared.length).fill(null),
-    currentIndex: 0,
-    isComplete: false,
-    timeExpired: false,
-  }};
-
-  setQuizChrome(true);
-  startTimer(prepared.length * 30);
-  renderQuestion();
+    setQuizChrome(true);
+    startTimer(prepared.length * 30);
+    renderQuestion();
+  }} catch (_) {{
+    appEl.innerHTML = "<p class='muted'>Failed to load quiz.</p><button class='btn btn-primary' onclick='loadTestList(true)'>Back to Sets</button>";
+  }}
 }}
 
 function renderQuestion() {{
@@ -1077,7 +1093,7 @@ function openSavedModal() {{
 function openReportModal() {{
   const q = session.questions[session.currentIndex];
   const reasons = ["Wrong answer", "Typo in Malayalam", "Unclear options", "Missing explanation"];
-  const chips = reasons.map((r, i) => `<button type="button" class="chip ${{i===0?'active':''}}" onclick="selectChip(this)">${{r}}</button>`).join("");
+  const chips = reasons.map((r, i) => `<button type="button" class="chip ${{i===0?"active":""}}" onclick="selectChip(this)">${{r}}</button>`).join("");
   openModal(`
     <h3>Report Question</h3>
     <div class="muted">${{escapeHtml(session.title)}} · Q${{session.currentIndex + 1}}</div>
@@ -1107,7 +1123,7 @@ function sendReport() {{
     `Options: ${{q.options.join(" | ")}}`,
     `Marked: ${{q.options[q.correctOptionIndex] || ""}}`,
     note ? `Note: ${{note}}` : "",
-  ].filter(Boolean).join("\n");
+  ].filter(Boolean).join("\\n");
   navigator.clipboard?.writeText(text);
   closeModal();
   toast("Report copied — opening Telegram");
